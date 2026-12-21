@@ -1,7 +1,8 @@
 # 1VPN
 Сначала прочти AGENTS.md, PLAN.md, PROGRESS.md, HANDOFF.md и проверь git status. Продолжай текущий этап. Обновляй эти файлы и делай локальные коммиты по этапам. Не публикуй без разрешения. Не сохраняй секреты. Различай тесты с имитацией и реальные проверки.
-Bootstrap PostgreSQL and pin service boundaries — сверяй изменения с CONTRACT.md и миграциями.
-Reserve squad capacity and recover calendar grants — сверяй изменения с CONTRACT.md и миграциями.
-Add webhook ingress, background processing and VPS deployment — сверяй изменения с CONTRACT.md и миграциями.
-Integrate Stars, standalone YooKassa and recovery checks — сверяй изменения с CONTRACT.md и миграциями.
-Connect Telegram cabinet, administration, campaigns and reporting — сверяй изменения с CONTRACT.md и миграциями.
+
+- Сверяй интерфейсы с app/, CONTRACT.md и миграциями. Новые изменения БД оформляй следующей миграцией.
+- PostgreSQL хранит заказы, резервы, очередь и аудит. Не заменяй транзакции блокировкой Redis. Повтор выдачи использует сохранённую абсолютную дату.
+- Remnawave UUID API проверен по контракту 2.7.2. Запрещено подменять отсутствие ответа пустым аккаунтом.
+- В Telegram используй Stars. ЮKassa обслуживает отдельный /shop. Не смешивай валюты в отчётах.
+- Тесты очищают таблицы только в отдельной БД *_test. Перед коммитом запускай pytest, Ruff и git diff --check.

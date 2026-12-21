@@ -1,7 +1,19 @@
-# Передача
-Созданы AGENTS.md, PLAN.md, PROGRESS.md, HANDOFF.md. Начать с git status и анализа yadobr1337/last. Остальные этапы в PLAN.md. Решений и известных ошибок пока нет, тесты не запускались. Нужны ключи Telegram, Remnawave, ЮKassa, домен, ID админов, ссылки и тарифы.
-Изучены src/lib/squads.ts, remnawave.ts, Prisma в last. Вместо автосоздания сквадов используем резервы, сохраняем привязку UUID. Контракт 2.7.2. Context7 недоступен. Stars внутри Telegram, ЮKassa отдельно. PostgreSQL на 127.0.0.1:55439/vpn_test, alembic upgrade head прошёл после установки greenlet. Интеграции не проверены. Файлы: .gitignore CONTRACT.md app/__init__.py app/config.py app/db.py migrations pytest.ini tests/conftest.py. Дальше: Реализовать ядро, сверить платежи и интерфейсы, запустить .venv/Scripts/python.exe -m pytest.
-Реализованы регистрация, оферта, снимок тарифа, HWID, сверка, ручные изменения и выдача по абсолютной дате. 4 теста ядра прошли на PostgreSQL с имитацией панели, включая гонку и потерю ответа. Исправлена ошибка повторного поля в тестовом ответе. Файлы: alembic.ini app/config.py app/db.py app/core.py app/rw.py migrations tests/conftest.py tests/test_core.py requirements.txt. Дальше: Подключить worker, FastAPI и развёртывание, прогнать полный набор.
-Добавлены FastAPI, дедупликация обновлений, worker с независимыми циклами, nginx, Compose и бэкап. YAML разобран, pip check успешен. Docker/WSL отсутствуют, запуск контейнеров не проверен. Файлы: .dockerignore .env.example .gitattributes Dockerfile app/main.py app/set_webhook.py app/worker.py deploy docker-compose.yml requirements-dev.txt tests/test_http.py. Дальше: Проверить сборку модулей и ASGI, описать конфигурацию и ограничения.
-Добавлены веб-касса, Stars, сверка, возвраты с миграцией 002. Исправлен расчёт срока при отсутствии места после оплаты. Тесты с имитацией API прошли. Файлы: app/payments.py app/web.py migrations/versions/002.py tests/test_payments.py app/core.py tests/test_core.py tests/test_http.py. Дальше: Зафиксировать кабинет и панель, провести итоговую проверку.
-Собраны все модули, 27 тестов прошли на PostgreSQL с имитацией Redis и внешних API, включая полный путь Stars из ASGI до выдачи. Linux x86_64 dry-run зависимостей успешен. Файлы: app/admin.py app/reports.py app/campaign.py app/templates.py app/ui.py tests/test_admin.py tests/test_journey.py tests/test_reporting.py tests/test_ui.py requirements-dev.txt. Дальше: Финальная проверка конфигурации и документации.
+# Передача 1VPN · 21.12.2026
+
+## Продолжить здесь
+Прочитать AGENTS.md, PLAN.md и PROGRESS.md. Выполнить git status --short и git log -6 --oneline. Первый незавершённый шаг — проверить версию целевой Remnawave по OpenAPI владельца и запустить изолированный стенд по README.md. Не разворачивать продажи на рабочей панели до приёмки.
+
+## Реализовано
+- app/config.py, db.py, migrations/versions/001.py, 001.sql, 002.py — окружение и PostgreSQL. Актуальная ревизия 002.
+- app/core.py и rw.py — регистрация, оферта, HWID, управление, транзакционные резервы, привязки и календарная выдача с фиксированной целью.
+- app/payments.py и web.py — Telegram Stars внутри бота, отдельная рублёвая касса с OTP, чеки, обработка событий, сверка и учёт возвратов.
+- app/ui.py, templates.py, admin.py, reports.py, campaign.py — интерфейсы, отчёты, журнал и очередь сообщений.
+- app/main.py, worker.py, set_webhook.py, Dockerfile, docker-compose.yml, deploy/, .env.example, requirements*.txt, tests/ и README.md — входящие события, фоновые задачи и эксплуатация.
+- Репозиторий yadobr1337/last изучен через GitHub. Использованы сохранение привязки и заполнение более занятого сквада при одинаковом приоритете. Вместо авторасширения — резервы и остановка новых продаж. Ссылок на работающий старый сайт для запуска не требуется.
+
+## Проверки и ошибки
+29 тестов прошли на Python 3.12 с настоящим PostgreSQL и имитацией Redis, Telegram, Remnawave и ЮKassa. Нет известных упавших автотестов. Полные цепочки Stars и /shop проверены через ASGI. Исправлены отсутствие greenlet, конфликт полей тестовой панели и преждевременная фиксация срока при нехватке мест. Context7 не подключён, использованы официальный пакет контракта и документация. Docker и WSL недоступны на этом ПК. Запуск Compose, настоящие API, сетевые сбои, бэкап и восстановление VPS не проверялись.
+Локальная тестовая БД остановлена после проверок. Использовать отдельный *_test, команды установки и повторного запуска — раздел «Проверки разработки» в README. Запуск стенда — docker compose config --quiet, docker compose up -d --build, docker compose ps -a, docker compose run --rm api python -m app.set_webhook после подключения HTTPS.
+
+## Ожидается от владельца
+Домен и VPS, тестовый бот, ID администраторов, версия и доступ к тестовой панели, магазин ЮKassa и схема чеков, ссылки, тарифы RUB/XTR и сквады. Секреты вносить локально в .env. Для возвратов после выдачи требуется ручная сверка доступа. Проверить статусы sending при сбоях отправки. Остальные шаги приёмки перечислены в PLAN.md.

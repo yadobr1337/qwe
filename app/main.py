@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from aiogram.types import Update
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from fastapi import FastAPI, Request, HTTPException
-from .config import bot, redis, env, admins
+from .config import bot, redis, env, admins, validate
 from .db import engine, tx, run, one, Problem
 from .ui import dp
 from .payments import hook
@@ -19,10 +19,7 @@ def check_secret(value, name):
 
 @asynccontextmanager
 async def lifespan(app):
-    if not admins or not all(
-        len(env(x)) >= 32 for x in ("TELEGRAM_SECRET", "YOOKASSA_WEBHOOK_SECRET")
-    ):
-        raise RuntimeError("Set ADMIN_IDS and webhook secrets (32+ characters)")
+    validate()
     yield
     await bot.session.close()
     await redis.aclose()

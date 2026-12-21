@@ -1,8 +1,9 @@
 import asyncio
-from .config import bot, env
+from .config import bot, env, validate
 
 
 async def main():
+    validate()
     async with bot:
         await bot.set_webhook(
             env("PUBLIC_URL").rstrip("/") + "/telegram",

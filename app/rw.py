@@ -11,6 +11,7 @@ async def request(method, path, body=None):
         base_url=env("REMNAWAVE_URL").rstrip("/") + "/api/",
         headers={"Authorization": "Bearer " + env("REMNAWAVE_TOKEN")},
         timeout=8,
+        trust_env=False,
     ) as client:
         for i in range(3):
             try:

@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from . import core, payments, campaign
 from .db import tx, one, run, many, alert
-from .config import redis
+from .config import redis, validate
 
 
 async def fulfillment():
@@ -90,6 +90,7 @@ async def heartbeat():
 
 
 async def main():
+    validate()
     await asyncio.gather(
         loop(heartbeat, 10),
         loop(fulfillment, 0.5),

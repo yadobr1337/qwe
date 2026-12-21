@@ -227,6 +227,15 @@ async def deliver(oid):
             return
         uid = o["uid"]
         if not o["target_at"]:
+            # A delayed charge can arrive for an invoice already marked canceled.
+            # Finish any earlier remote write before planning another period.
+            if await one(
+                s,
+                "select 1 from orders where uid=:u and status='paid' and delivery='planned' and id<>:i",
+                u=uid,
+                i=oid,
+            ):
+                raise Problem("Ожидается выдача предыдущего заказа.")
             row = await current(s, uid)
             if not row or not row["activeInternalSquads"]:
                 await inventory(s)
@@ -270,7 +279,13 @@ async def deliver(oid):
             body["activeInternalSquads"] = groups
         result = await rw.write(uid, row and row["uuid"], **body)
         sub = await save(s, uid, result)
-        if sub["status"] != "ACTIVE" or sub["expires_at"] < target or not sub["squad"]:
+        if (
+            sub["status"] != "ACTIVE"
+            or sub["expires_at"] < target
+            or sub["squad"] not in groups
+            or sub["devices"] != o["devices"]
+            or not sub["url"].startswith("https://")
+        ):
             raise Problem("Панель не подтвердила активацию.")
         await run(
             s,

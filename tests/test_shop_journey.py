@@ -1,0 +1,103 @@
+import re
+from unittest.mock import AsyncMock
+import httpx
+from fakeredis.aioredis import FakeRedis
+from app import main, web, payments, core, rw, worker
+from app.db import tx, one, run
+
+
+async def test_login_checkout_webhook_retry(pg, monkeypatch):
+    origin = "https://shop.example.org"
+    secret = "z" * 40
+    for name, value in dict(
+        PUBLIC_URL=origin,
+        YOOKASSA_TEST="1",
+        YOOKASSA_RECEIPTS="0",
+        YOOKASSA_SHOP_ID="77",
+        YOOKASSA_SECRET_KEY="test",
+        YOOKASSA_WEBHOOK_SECRET=secret,
+    ).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(web, "redis", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(web, "bot", AsyncMock())
+    await core.register(47, "buyer")
+    await core.accept(47, "1")
+    async with tx() as s:
+        await run(
+            s, "insert into squads(id,name,capacity,enabled) values('s','One',1,true)"
+        )
+        await run(s, "update tariffs set enabled=true,price=12900 where id=1")
+    monkeypatch.setattr(rw, "find", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        rw,
+        "squads",
+        AsyncMock(
+            return_value=[{"uuid": "s", "name": "One", "info": {"membersCount": 0}}]
+        ),
+    )
+    p = {
+        "id": "ext",
+        "test": True,
+        "paid": False,
+        "status": "pending",
+        "recipient": {"account_id": "77"},
+        "confirmation": {"confirmation_url": "https://example.org/pay"},
+    }
+
+    async def api(path, body=None, key=None):
+        if body:
+            p.update(amount=body["amount"], metadata=body["metadata"])
+        return p
+
+    monkeypatch.setattr(payments, "_api", api)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app),
+        base_url=origin,
+        headers={"Origin": origin},
+    ) as browser:
+        entry = await browser.post("/shop/code", data={"uid": "47"})
+        challenge = re.search('name="challenge" value="([^"]+)"', entry.text)[1]
+        pin = re.search(
+            "<code>([0-9]{8})</code>", web.bot.send_message.await_args.args[1]
+        )[1]
+        data = {"challenge": challenge, "pin": pin}
+        assert "129.00" in (await browser.post("/shop/login", data=data)).text
+        assert "недействителен" in (await browser.post("/shop/login", data=data)).text
+        assert (
+            "https://example.org/pay"
+            in (await browser.post("/shop/pay", data={"months": "1"})).text
+        )
+        p.update(paid=True, status="succeeded")
+        for _ in range(2):
+            assert (
+                await browser.post(
+                    "/yookassa/" + secret,
+                    json={"object": {"id": "ext"}, "event": "payment.succeeded"},
+                )
+            ).status_code == 200
+        monkeypatch.setattr(rw, "write", AsyncMock(side_effect=TimeoutError))
+        await worker.fulfillment()
+        async with tx() as s:
+            order = await one(s, "select * from orders")
+            assert order["status"] == "paid" and order["delivery"] == "planned"
+            await run(s, "update orders set retry_at=now()")
+        monkeypatch.setattr(
+            rw,
+            "write",
+            AsyncMock(
+                return_value=dict(
+                    uuid="r",
+                    telegramId=47,
+                    expireAt=order["target_at"].isoformat(),
+                    status="ACTIVE",
+                    activeInternalSquads=[{"uuid": "s"}],
+                    userTraffic={"usedTrafficBytes": 0},
+                    hwidDeviceLimit=5,
+                    subscriptionUrl="https://example.org/sub",
+                )
+            ),
+        )
+        await worker.fulfillment()
+        async with tx() as s:
+            assert (await one(s, "select delivery from orders"))["delivery"] == "done"
+            assert (await one(s, "select count(*) n from payments"))["n"] == 1
