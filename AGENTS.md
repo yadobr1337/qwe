@@ -1,3 +1,4 @@
 # 1VPN
 Сначала прочти AGENTS.md, PLAN.md, PROGRESS.md, HANDOFF.md и проверь git status. Продолжай текущий этап. Обновляй эти файлы и делай локальные коммиты по этапам. Не публикуй без разрешения. Не сохраняй секреты. Различай тесты с имитацией и реальные проверки.
 Bootstrap PostgreSQL and pin service boundaries — сверяй изменения с CONTRACT.md и миграциями.
+Reserve squad capacity and recover calendar grants — сверяй изменения с CONTRACT.md и миграциями.

@@ -8,3 +8,4 @@
 7. Подготовить Compose, HTTPS, бэкап, эксплуатацию.
 8. Проверить сценарии раздела 21, гонки и сбои. Отдельно провести стендовые проверки с ключами владельца.
 Bootstrap PostgreSQL and pin service boundaries — Реализовать ядро, сверить платежи и интерфейсы, запустить .venv/Scripts/python.exe -m pytest.
+Reserve squad capacity and recover calendar grants — Подключить worker, FastAPI и развёртывание, прогнать полный набор.
