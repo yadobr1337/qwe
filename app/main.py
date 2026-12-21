@@ -1,0 +1,103 @@
+import hmac
+import logging
+from contextlib import asynccontextmanager
+from aiogram.types import Update
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from fastapi import FastAPI, Request, HTTPException
+from .config import bot, redis, env, admins
+from .db import engine, tx, run, one, Problem
+from .ui import dp
+from .payments import hook
+from .web import router
+
+
+def check_secret(value, name):
+    expected = env(name)
+    if len(expected) < 32 or not hmac.compare_digest(expected.encode(), value.encode()):
+        raise HTTPException(403)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if not admins or not all(
+        len(env(x)) >= 32 for x in ("TELEGRAM_SECRET", "YOOKASSA_WEBHOOK_SECRET")
+    ):
+        raise RuntimeError("Set ADMIN_IDS and webhook secrets (32+ characters)")
+    yield
+    await bot.session.close()
+    await redis.aclose()
+    await engine.dispose()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(router)
+
+
+@app.middleware("http")
+async def errors(request, call_next):
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        logging.error("Request failure: %s", type(exc).__name__)
+        from fastapi.responses import PlainTextResponse
+
+        return PlainTextResponse("Service unavailable", 503)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+@app.get("/health")
+async def health():
+    async with tx() as s:
+        await run(s, "select 1")
+    await redis.ping()
+    return {"ok": True}
+
+
+@app.post("/telegram")
+async def telegram(request: Request):
+    check_secret(
+        request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), "TELEGRAM_SECRET"
+    )
+    update = Update.model_validate(await request.json(), context={"bot": bot})
+    msg = update.message
+    critical = (
+        update.pre_checkout_query
+        or msg
+        and (msg.successful_payment or msg.refunded_payment)
+    )
+    sender = (
+        update.event.from_user
+        if update.event_type in ("message", "callback_query", "pre_checkout_query")
+        else None
+    )
+    if sender and not critical and sender.id not in admins:
+        key = f"vpn:rate:{sender.id}"
+        async with redis.pipeline() as pipe:
+            n, _ = await pipe.incr(key).expire(key, 3, nx=True).execute()
+        if n > 15:
+            return {"ok": True}
+    async with tx() as s:
+        fresh = await one(
+            s,
+            "insert into telegram_updates(id) values(:i) on conflict do nothing returning id",
+            i=update.update_id,
+        )
+        if fresh:
+            try:
+                await dp.feed_update(bot, update)
+            except (TelegramBadRequest, TelegramForbiddenError) as exc:
+                logging.warning("Rejected Telegram response: %s", type(exc).__name__)
+    return {"ok": True}
+
+
+@app.post("/yookassa/{secret}")
+async def payment(secret: str, request: Request):
+    check_secret(secret, "YOOKASSA_WEBHOOK_SECRET")
+    try:
+        await hook(await request.json())
+    except (ValueError, Problem, KeyError, TypeError):
+        raise HTTPException(400) from None
+    return {"ok": True}
