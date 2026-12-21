@@ -57,6 +57,7 @@ async def test_stars_journey(pg, monkeypatch):
                 "/telegram", json={"update_id": number, **update}
             )
             assert response.status_code == 200, response.text
+            return response.json()
 
         async def click(i, data):
             await send(
@@ -70,8 +71,13 @@ async def test_stars_journey(pg, monkeypatch):
                 },
             )
 
-        await send(1, message={**msg, "text": "/start"})
-        assert "оферт" in outgoing[-1].text
+        start = await send(1, message={**msg, "text": "/start"})
+        assert start["method"] == "sendMessage" and start["chat_id"] == 442
+        assert "оферт" in start["text"] and not outgoing
+        assert start["reply_markup"]["inline_keyboard"][1][0][
+            "callback_data"
+        ] == accept_key("1")
+        assert await send(1, message={**msg, "text": "/start"}) == {"ok": True}
         await click(2, accept_key("1"))
         await click(3, "buy")
         await click(4, outgoing[-1].reply_markup.inline_keyboard[0][0].callback_data)

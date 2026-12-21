@@ -5,29 +5,33 @@ from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
 
 MSK = timezone(timedelta(hours=3))
 BACK = ("‹ В меню", "home")
 SUPPORT = ("🛟 Поддержка", "support")
 MENU = [
-    ("🛒 Купить VPN", "buy"),
-    ("👤 Моя подписка", "sub"),
-    ("📱 Мои устройства", "devices"),
-    ("📖 Инструкция по подключению", "guide"),
-    ("💳 История покупок", "history:0"),
+    ("Выбрать тариф", "buy"),
+    ("🔑 Моя подписка", "sub"),
+    ("📱 Устройства", "devices"),
+    ("📖 Подключение", "guide"),
+    ("🧾 История", "history:0"),
     SUPPORT,
 ]
 PLATFORMS = ["iOS", "Android", "Windows", "macOS", "Linux"]
 OFFER = "<b>Добро пожаловать в 1VPN</b>\n\nОзнакомьтесь с публичной офертой и примите условия, чтобы продолжить."
-NO_SUB = "<b>1VPN · Моя подписка</b>\n\nУ вас ещё нет подписки."
+NO_SUB = "<b>1VPN  /  Подписка</b>\n\nВыберите срок доступа. После активации здесь появится персональная ссылка для подключения."
 GUIDE = "<b>1VPN · Подключение</b>\n\nВыберите платформу. Ссылка для импорта находится в разделе «Моя подписка»."
 SUPPORT_TEXT = "<b>1VPN · Поддержка</b>\n\nПо вопросам оплаты укажите номер заказа. Не передавайте ссылку на подписку."
 PAY_ERROR = "Не удалось подтвердить заказ. Проверьте подписку и создайте новый счёт."
 ERROR = "Сервис временно недоступен. Попробуйте позже."
 PERIODS = {0: "Дополнительное устройство", 1: "1 месяц", 3: "3 месяца", 12: "1 год"}
-TRIAL_TERMS = """<b>1VPN · Условия закрытого тестирования</b>
-Редакция trial-1
+TRIAL_TERMS = """<b>Добро пожаловать в 1VPN</b>
+<i>Закрытый тест  ·  Бесплатно</i>
+
+Здесь вы сможете подключить VPN, продлить доступ и управлять устройствами.
+
+<b>Условия тестирования  ·  trial-1</b>
 
 1. Доступ предоставляется приглашённому администратору для проверки подключения, выдачи и продления VPN. Участие бесплатно. Карта не нужна, списаний и автоматического перехода на платный тариф нет.
 
@@ -74,18 +78,71 @@ def buttons(text):
     return rows
 
 
-def keyboard(rows):
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=label,
-                    **({"url": value} if link(value) else {"callback_data": value}),
-                )
-            ]
-            for label, value in rows
-        ]
+def home(uid, user, cfg, admin, trial):
+    active = (
+        user["status"] == "ACTIVE"
+        and user["expires_at"]
+        and user["expires_at"] > datetime.now(UTC)
     )
+    body = "<b>1VPN  /  Личный кабинет</b>\n\n"
+    if active:
+        body += (
+            f"🟢  <b>Подписка активна</b>\nДо {date(user['expires_at'])}\n"
+            f"Лимит устройств · {user['slots'] or '∞'}\n\n"
+            "Откройте подписку, чтобы получить ссылку для подключения."
+        )
+        rows = [("Открыть подписку", "sub"), ("Продлить", "buy"), MENU[2]]
+    else:
+        body += (
+            "<b>Подписка неактивна</b>"
+            if user["status"]
+            else "<b>Начните с выбора тарифа</b>"
+        )
+        body += "\nПосле активации вы получите ссылку для подключения VPN."
+        rows = [MENU[0], MENU[1], MENU[2]]
+    if trial:
+        body += "\n\n🧪 <i>Тестовый режим · списаний нет</i>"
+    body += f"\n<code>ID {uid}</code>"
+    rows.append(MENU[4])
+    if any(link(cfg.get(p.lower(), "")) for p in PLATFORMS):
+        rows.append(MENU[3])
+    if link(cfg.get("support", "")):
+        rows.append(SUPPORT)
+    if admin:
+        rows.append(("⚙️ Администрирование", "a:menu"))
+    return body, rows
+
+
+def keyboard(rows):
+    layout = []
+    previous = None
+    for label, value in rows:
+        args = {"url": value} if link(value) else {"callback_data": value}
+        if label == "Скопировать ссылку" and link(value) and len(value) <= 256:
+            args = {"copy_text": CopyTextButton(text=value)}
+        if label in (
+            "Открыть подписку",
+            "Выбрать тариф",
+            "Подключиться",
+        ) or value.startswith("accept:"):
+            args["style"] = "primary"
+        button = InlineKeyboardButton(text=label, **args)
+        if (
+            (previous, value)
+            in {
+                ("sub", "devices"),
+                ("buy", "devices"),
+                ("history:0", "guide"),
+                ("history:0", "support"),
+            }
+            and len(layout[-1]) == 1
+            and layout[-1][0].style is None
+        ):
+            layout[-1].append(button)
+        else:
+            layout.append([button])
+        previous = value
+    return InlineKeyboardMarkup(inline_keyboard=layout)
 
 
 def date(dt):

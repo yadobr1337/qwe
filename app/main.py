@@ -1,5 +1,6 @@
 import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 from aiogram.types import Update
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
@@ -63,6 +64,11 @@ async def telegram(request: Request):
         request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), "TELEGRAM_SECRET"
     )
     update = Update.model_validate(await request.json(), context={"bot": bot})
+    return await process_update(update, webhook_reply=True)
+
+
+async def process_update(update: Update, webhook_reply=False):
+    started = time.monotonic()
     msg = update.message
     critical = (
         update.pre_checkout_query
@@ -88,7 +94,14 @@ async def telegram(request: Request):
         )
         if fresh:
             try:
-                await dp.feed_update(bot, update)
+                answer = await dp.feed_update(bot, update, webhook_reply=webhook_reply)
+                if msg and (msg.text or "").startswith("/start"):
+                    logging.getLogger("uvicorn.error").info(
+                        "Start processed in %.0f ms",
+                        (time.monotonic() - started) * 1000,
+                    )
+                if isinstance(answer, dict) and answer.get("method") == "sendMessage":
+                    return answer
             except (TelegramBadRequest, TelegramForbiddenError) as exc:
                 logging.warning("Rejected Telegram response: %s", type(exc).__name__)
     return {"ok": True}

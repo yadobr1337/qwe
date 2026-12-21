@@ -99,6 +99,8 @@ async def cabinet(uid, action):
             sub["url"] = ""
         if sub["status"] == "ACTIVE" and t.link(sub.get("url") or ""):
             rows.insert(0, ("Подключиться", sub["url"]))
+            if len(sub["url"]) <= 256:
+                rows.insert(1, ("Скопировать ссылку", sub["url"]))
         return t.subscription(sub, count), rows
 
     op, _, arg = action.partition(":")
@@ -138,8 +140,9 @@ async def page(uid, action, msg):
         version = cfg["offer_version"]
         user = await one(
             s,
-            """select blocked,devices,exists(select 1 from consents
-            where uid=:u and version=:v) as accepted from users where id=:u""",
+            """select u.blocked,u.devices,s.status,s.expires_at,s.devices as slots,
+            exists(select 1 from consents where uid=:u and version=:v) as accepted
+            from users u left join subscriptions s on s.uid=u.id where u.id=:u""",
             u=uid,
             v=version,
         )
@@ -263,15 +266,12 @@ async def page(uid, action, msg):
             order = await core.checkout(uid, int(months), "XTR", nonce)
         await invoice(msg, order)
         return None
-    return (
-        f"<b>1VPN · Личный кабинет</b>\n\nTelegram ID <code>{uid}</code>",
-        t.MENU + ([("Администрирование", "a:menu")] if uid in admins else []),
-    )
+    return t.home(uid, user, cfg, uid in admins, demo())
 
 
 @dp.message()
 @dp.callback_query()
-async def handle(event: Message | CallbackQuery):
+async def handle(event: Message | CallbackQuery, webhook_reply: bool = False):
     callback = isinstance(event, CallbackQuery)
     msg = event.message if callback else event
     if not isinstance(msg, Message) or msg.chat.type != "private":
@@ -301,6 +301,7 @@ async def handle(event: Message | CallbackQuery):
         or (preview() and uid not in admins)
     ):
         return
+    command = (msg.text or "").partition(" ")[0].partition("@")[0]
     if callback:
         with suppress(TelegramBadRequest):
             await event.answer()
@@ -308,7 +309,6 @@ async def handle(event: Message | CallbackQuery):
         if await handle_admin(event):
             return
         await core.register(uid, event.from_user.username)
-        command = (msg.text or "").partition(" ")[0].partition("@")[0]
         action = (
             event.data or "home"
             if callback
@@ -326,4 +326,15 @@ async def handle(event: Message | CallbackQuery):
     show = msg.edit_text if callback else msg.answer
     if preview():
         body = "🧪 <b>Тест · VPN имитируется, списаний нет</b>\n\n" + body
-    await show(body, reply_markup=t.keyboard(rows), disable_web_page_preview=True)
+    keyboard = t.keyboard(rows)
+    if webhook_reply and not callback and command == "/start":
+        # Telegram executes this method directly from the webhook response.
+        return dict(
+            method="sendMessage",
+            chat_id=uid,
+            text=body,
+            parse_mode="HTML",
+            reply_markup=keyboard.model_dump(exclude_none=True, mode="json"),
+            link_preview_options={"is_disabled": True},
+        )
+    await show(body, reply_markup=keyboard, disable_web_page_preview=True)

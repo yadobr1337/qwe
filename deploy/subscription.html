@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>1VPN · Моя подписка</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#f5f7ff;background:radial-gradient(ellipse at 50% 0,#182544,transparent 65%),#080c16;min-height:100vh;font:16px/1.5 system-ui,sans-serif}
+main{max-width:530px;padding:32px 18px;margin:auto}
+header,section,button,a,.brand{display:flex;align-items:center;justify-content:space-between}
+.brand{gap:10px;font-size:23px;font-weight:850;letter-spacing:-1px}
+header{margin-bottom:28px;color:#c3cbe0;font-size:14px}
+article{background:#121a2a;border:1px solid #29334b;border-radius:26px;overflow:hidden}
+.hero{padding:26px;position:relative;overflow:hidden;background:linear-gradient(115deg,#183eab,#285bf0 75%,#6591ff)}
+.orb{position:absolute;right:-77px;top:-16px;opacity:.48;transform:rotate(-30deg)}
+h1{font-size:29px;letter-spacing:-1px;margin:17px 0 2px}
+.hero div{position:relative}
+#state{display:inline-block;background:#102960;color:white;border-radius:18px;padding:5px 13px;font-size:13px;font-weight:600}
+#state.live{color:#052e27;background:#80f4cb}
+.panel{padding:8px 22px 24px}
+section{padding:14px 0;border-bottom:1px solid #273046;font-size:14px;color:#aab8d4}
+strong{color:#fff;font-weight:550}
+button,a{justify-content:center;text-decoration:none;background:#27334b;color:white;cursor:pointer;width:100%;padding:15px 8px;border:0;font:600 16px system-ui;border-radius:14px;margin-top:10px}
+#copy{background:#91f5d2;color:#072e26;margin-top:22px}
+button:hover,a:hover{filter:brightness(1.1)}
+button:disabled{opacity:.55;cursor:default}
+input{width:100%;padding:10px;color:white;background:#091127;border:0}
+p{font-size:14px;color:#bac6dd;margin:17px 2px 0}
+footer{text-align:center;color:#8f9cbc;font-size:13px;margin:18px 4px}
+</style>
+<main>
+<header><div class="brand">
+<svg id="logo" width="40" height="40" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+<rect width="100" height="100" rx="25" fill="#285bf0"/>
+<path d="M22 37 45 21H61L44 79H27L39 42 27 50Z" fill="white"/>
+<path d="M51 79 65 34H81L64 79Z" fill="#91f5d2"/>
+</svg>1VPN</div>Моя подписка</header>
+<article>
+<div class="hero">
+<svg class="orb" width="245" height="245" viewBox="-110 -110 220 220" fill="none" stroke="#bce6ff">
+<circle r="100"/><ellipse rx="85" ry="100"/><ellipse rx="58" ry="100"/><ellipse rx="26" ry="100"/>
+<path d="M-100 0H100M-95 31H95M-95-31H95M-80 60H80M-80-60H80M-57 82H57M-57-82H57"/>
+<circle cx="-24" cy="-31" r="6" fill="#91f5d2"/><circle cx="-24" cy="-31" r="13"/>
+</svg>
+<div><span id="state" role="status">Проверяем подписку…</span>
+<h1>Германия</h1>VLESS · REALITY</div>
+</div>
+<div class="panel">
+<section>Действует до <strong id="expiry">—</strong></section>
+<section>Трафик <strong id="usage">—</strong></section>
+<button id="copy" disabled>Скопировать ссылку</button>
+<input hidden readonly aria-label="Ссылка для импорта">
+<a href="https://t.me/the1vpnRU_bot" rel="noreferrer">Открыть бот в Telegram</a>
+<p id="hint">Вставьте ссылку в VPN-приложение с поддержкой HWID. Если подписка уже добавлена, обновите её в приложении.</p>
+</div>
+</article>
+<footer>Ссылка персональная. Не передавайте её другим людям.</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const path=location.pathname.replace(/\/$/,'');
+const link=location.origin+path;
+el('copy').onclick=async()=>{
+  try{
+    await navigator.clipboard.writeText(link);
+    el('copy').textContent='✓ Ссылка скопирована';
+    setTimeout(()=>el('copy').textContent='Скопировать ссылку',2500);
+  }catch{
+    const field=document.querySelector('input');
+    field.value=link;field.hidden=false;field.select();
+    el('hint').textContent='Скопируйте выделенную ссылку вручную.';
+  }
+};
+async function load(){
+  try{
+    const r=await fetch(path+'/info',{cache:'no-store',headers:{Accept:'application/json'},signal:AbortSignal.timeout(9000)});
+    if(!r.ok)throw Error();
+    const {user,isFound}=(await r.json()).response;
+    if(!isFound||!user)throw Error();
+    const active=user.isActive && Date.parse(user.expiresAt)>Date.now();
+    el('state').textContent=active?'●  Подписка активна':'Подписка неактивна';
+    el('state').classList.toggle('live',active);
+    el('expiry').textContent=new Date(user.expiresAt).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Moscow'});
+    const size=n=>(n/2**30).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ГБ';
+    el('usage').textContent=size(user.trafficUsedBytes)+(Number(user.trafficLimitBytes)>0?' из '+size(user.trafficLimitBytes):' · без лимита');
+    el('copy').disabled=!active;
+    if(!active)el('hint').textContent='Проверьте срок и статус подписки в боте.';
+  }catch{
+    el('state').textContent='Статус недоступен';
+    el('hint').textContent='Откройте актуальную ссылку из раздела «Моя подписка» в боте.';
+  }
+}
+load();
+</script>
+</html>

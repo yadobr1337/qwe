@@ -52,6 +52,15 @@ services:
       interval: 20s
       timeout: 5s
       retries: 3
+  poll:
+    <<: *service
+    profiles: ["polling"]
+    command: ["python","-m","app.poll"]
+    healthcheck:
+      test: ["CMD","python","-c","import os,time; assert time.time()-os.stat('/tmp/heartbeat').st_mtime<75"]
+      interval: 25s
+      timeout: 5s
+      retries: 4
   worker:
     <<: *service
     command: ["python","-m","app.worker"]
