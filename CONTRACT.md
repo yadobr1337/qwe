@@ -1,0 +1,16 @@
+All modules in app/, Python 3.12. app.db exports async context manager tx() yields AsyncSession s, async one(s, sql, **params) -> dict|None, many -> list[dict], run -> result. PostgreSQL SQL :named binds. app.config exports env(name, default='') -> str, admins set[int], bot (aiogram Bot HTML), redis (async Redis). app.db async notify(s, uid, key, body) unique text key HTML, alert(s,key,body) admins, async settings(s) -> dict str:str keys maintenance ('0'/'1'), notice, paused ('0'/'1'), devices ('0'=use tariff), offer_url, offer_version, support, ios,android,windows,macos,linux. app.db.Problem(Exception) user-safe Russian text.
+Tables (id text unless stated, money integer kopecks RUB or units XTR, *_at timestamptz):
+users(id bigint PK Telegram, username text, blocked bool, devices int nullable individual, created_at, unreachable bool)
+consents(uid bigint,version text,created_at)
+subscriptions(uid bigint PK, remote text unique UUID, squad text, status text uppercase ACTIVE etc, expires_at, devices int, traffic bigint used bytes, synced_at) 
+tariffs(id int PK months 1,3,12, price int, stars int, devices int, traffic bigint bytes 0 unlimited, enabled bool)
+squads(id text UUID,name text,enabled bool,capacity int,priority int,used int panel count)
+orders(id text UUID,uid bigint,months int,amount int,currency text RUB/XTR/MANUAL,devices int,traffic bigint,squad text,remote text,status text pending/paid/canceled/refunded,delivery text waiting/planned/done/void,renewal bool,created_at,paid_at,activated_at,target_at,refunded int default 0)
+payments(id text PK external,order_id text unique,created_at)
+refunds(id text PK,order_id text,amount int,created_at)
+settings(key text PK,value text)
+audit(id bigserial,uid bigint,action text,created_at)
+broadcasts(id text PK,uid bigint,audience text,body text,kind text text/photo/video,media text nullable,buttons jsonb list of [label,url],status text draft/running/canceled/done,created_at)
+notifications(key text PK,uid bigint,body text,broadcast text nullable,status text queued/sent/blocked/failed/sending,created_at)
+app.core async register(uid,username), accept(uid,version), checkout(uid,months,currency,request_id,email=None) returns order dict, grant(uid,months,request_id) manual; async sync(uid) returns normalized subscription dict with extra 'url' or None; devices(uid) -> list of raw device dicts (hwid,deviceModel,platform,osVersion); unlink(uid,hwid); refresh_squads(); modify(uid, **changes) supported keys blocked bool, devices int, squad str, days signed int. Methods own transactions. 
+app.admin async handle_admin(event: Message|CallbackQuery) -> bool, callback prefix a: and /admin. app.campaign async handle_campaign(event)->bool (admin calls it first), prefix b:, entry b:menu, also async announce(s,body) to queue all. app.campaign async tick() handles delivery and reminders. app.ui exports dp Dispatcher, calls handle_admin. app.payments async check(order_id), async stars(uid, payload, currency, amount, charge=None, refund=False)->bool (charge=None precheckout), async hook(data:dict), async reconcile(). app.web router APIRouter web checkout. No circular imports. No secrets logged. Tests use pytest asyncio and real PostgreSQL via DATABASE_URL. Do not edit other modules or commit; root integrates.

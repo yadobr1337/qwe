@@ -1,0 +1,32 @@
+from sqlalchemy.ext.asyncio import async_sessionmaker,create_async_engine
+from sqlalchemy import text
+from .config import env,admins
+
+class Problem(Exception):
+    """Safe for end users."""
+
+engine=create_async_engine(env("DATABASE_URL"),pool_pre_ping=True,hide_parameters=True)
+tx=async_sessionmaker(engine,expire_on_commit=False).begin
+
+async def run(s,sql,**params):
+    return await s.execute(text(sql),params)
+
+async def one(s,sql,**params):
+    row=(await run(s,sql,**params)).mappings().first()
+    return dict(row) if row else None
+
+async def many(s,sql,**params):
+    return [dict(row) for row in (await run(s,sql,**params)).mappings()]
+
+async def settings(s):
+    defaults={k:env(k.upper()) for k in "support offer_url offer_version ios android windows macos linux".split()}
+    defaults.update(maintenance="0",paused="0",devices="0",notice="Ведём технические работы. Попробуйте позже.")
+    defaults.update({r["key"]:r["value"] for r in await many(s,"select * from settings")})
+    return defaults
+
+async def notify(s,uid,key,body):
+    await run(s,"insert into notifications(uid,key,body) values(:u,:k,:b) on conflict do nothing",u=uid,k=key,b=body)
+
+async def alert(s,key,body):
+    for uid in admins:
+        await notify(s,uid,f"admin:{uid}:{key}",body)
