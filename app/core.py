@@ -4,7 +4,7 @@ from html import escape
 from uuid import uuid5, NAMESPACE_URL
 from dateutil.relativedelta import relativedelta
 from . import rw
-from .db import Problem, tx, one, run, many, alert, notify, settings
+from .db import Problem, tx, one, run, alert, notify, settings
 
 
 def extend(start, months):
@@ -228,6 +228,14 @@ async def deliver(oid):
         uid = o["uid"]
         if not o["target_at"]:
             row = await current(s, uid)
+            if not row or not row["activeInternalSquads"]:
+                await inventory(s)
+                slot = await choose(s, uid)
+                if not slot:
+                    raise Problem("Нет мест для выдачи.")
+                await run(
+                    s, "update orders set squad=:q where id=:i", q=slot["id"], i=oid
+                )
             now = datetime.now(UTC).replace(microsecond=0)
             start = max(now, datetime.fromisoformat(row["expireAt"])) if row else now
             await run(

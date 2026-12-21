@@ -99,3 +99,36 @@ def test_calendar():
     assert c.extend(datetime(2024, 1, 31, tzinfo=UTC), 1).day == 29
     assert c.extend(datetime(2024, 2, 29, tzinfo=UTC), 12).day == 28
 
+
+async def test_no_capacity_after_payment(panel):
+    order = await c.checkout(1, 1, "RUB", "capacity")
+    async with tx() as s:
+        await run(s, "update orders set status='paid',paid_at=now()")
+        await run(s, "update squads set enabled=false")
+    with pytest.raises(Problem):
+        await c.deliver(order["id"])
+    async with tx() as s:
+        assert (await one(s, "select target_at from orders"))["target_at"] is None
+        await run(s, "update squads set enabled=true")
+    await c.deliver(order["id"])
+    assert 1 in panel
+
+
+async def test_disconnected_panel(panel, monkeypatch):
+    async def down(*args):
+        raise Problem("offline")
+
+    monkeypatch.setattr(c.rw, "find", down)
+    with pytest.raises(Problem):
+        await c.checkout(1, 1, "XTR", "down")
+    async with tx() as s:
+        assert await one(s, "select 1 from orders") is None
+
+
+async def test_device_precedence_and_expired_subscription(panel):
+    await c.modify(1, devices=2)
+    await c.grant(1, 1, "first")
+    assert panel[1]["hwidDeviceLimit"] == 2
+    panel[1]["expireAt"] = "2020-01-01T00:00:00+00:00"
+    await c.grant(1, 1, "renew")
+    assert datetime.fromisoformat(panel[1]["expireAt"]) > datetime.now(UTC)
