@@ -4,6 +4,7 @@ import pytest_asyncio
 
 os.environ["BOT_TOKEN"] = "123456:test"
 os.environ["ADMIN_IDS"] = "123"
+os.environ["BILLING_MODE"] = "live"
 os.environ["DATABASE_URL"] = os.getenv(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vpn@127.0.0.1:55439/vpn_test"
 )

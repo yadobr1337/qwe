@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy import text
-from .config import env, admins
+from .config import env, admins, demo
 
 
 class Problem(Exception):
@@ -40,6 +40,9 @@ async def settings(s):
     defaults.update(
         {r["key"]: r["value"] for r in await many(s, "select * from settings")}
     )
+    defaults.setdefault("slot_stars", "0")
+    if demo():
+        defaults.update(offer_version="trial-1", offer_url="terms")
     return defaults
 
 

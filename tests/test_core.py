@@ -86,7 +86,7 @@ async def test_recovery(panel, monkeypatch):
     await c.deliver(order["id"])
     await c.deliver(order["id"])
     assert panel[1]["expireAt"] == expiry
-    assert panel[1]["hwidDeviceLimit"] == 5
+    assert panel[1]["hwidDeviceLimit"] == 1
     await c.grant(1, 3, "manual")
     assert panel[1]["expireAt"] > expiry
     async with tx() as s:

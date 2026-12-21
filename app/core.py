@@ -4,6 +4,7 @@ from html import escape
 from uuid import uuid5, NAMESPACE_URL
 from dateutil.relativedelta import relativedelta
 from . import rw
+from .config import admins, demo, preview
 from .db import Problem, tx, one, run, alert, notify, settings
 
 
@@ -130,6 +131,11 @@ async def choose(s, uid, desired=None):
 
 
 async def checkout(uid, months, currency, request_id, email=None):
+    trial = currency == "DEMO"
+    if trial and (not demo() or uid not in admins):
+        raise Problem("Тест доступен только администратору.")
+    if demo() and currency in ("XTR", "RUB"):
+        raise Problem("Платежи отключены.")
     oid = str(uuid5(NAMESPACE_URL, f"1vpn/{uid}/{currency}/{request_id}"))
     manual = currency == "MANUAL"
     async with tx() as s:
@@ -160,15 +166,56 @@ async def checkout(uid, months, currency, request_id, email=None):
             raise Problem(
                 "У вас уже есть незавершённый заказ. Проверьте историю покупок."
             )
-        tariff = await one(s, "select * from tariffs where id=:m for share", m=months)
-        if not tariff or not manual and not tariff["enabled"]:
-            raise Problem("Тариф недоступен.")
-        amount = {"MANUAL": 0, "XTR": tariff["stars"], "RUB": tariff["price"]}[currency]
-        if not manual and not amount:
-            raise Problem("Оплата недоступна.")
+        if months == 0:
+            if currency not in ("XTR", "DEMO"):
+                raise Problem("Недоступный способ оплаты.")
+            amount = 0 if trial else int(cfg["slot_stars"])
+            if not trial and not 1 <= amount <= 10000:
+                raise Problem("Дополнительные устройства пока недоступны.")
+        else:
+            tariff = await one(
+                s, "select * from tariffs where id=:m for share", m=months
+            )
+            if not tariff or not (manual or trial) and not tariff["enabled"]:
+                raise Problem("Тариф недоступен.")
+            amount = {
+                "DEMO": 0,
+                "MANUAL": 0,
+                "XTR": tariff["stars"],
+                "RUB": tariff["price"],
+            }[currency]
+            if not (manual or trial) and not amount:
+                raise Problem("Оплата недоступна.")
+            limit = user["devices"] or int(cfg["devices"]) or tariff["devices"]
+            traffic = tariff["traffic"]
         row = await current(s, uid)
         sub = await save(s, uid, row) if row else {}
         squad = sub.get("squad")
+        if (
+            months
+            and sub
+            and sub["status"] == "ACTIVE"
+            and sub["expires_at"] > datetime.now(UTC)
+            and not user["devices"]
+        ):
+            # Keep purchased extra slots when renewing early, until the extended expiry.
+            if await one(
+                s,
+                "select 1 from orders where uid=:u and months=0 and status='paid' and delivery='done' and target_at>now()",
+                u=uid,
+            ):
+                limit = max(limit, sub["devices"] or 0)
+        if months == 0:
+            if (
+                not squad
+                or sub["status"] != "ACTIVE"
+                or sub["expires_at"] <= datetime.now(UTC)
+                or not sub["devices"]
+                or sub["devices"] >= 1000
+            ):
+                raise Problem("Нужна активная подписка с ограничением устройств.")
+            limit = sub["devices"] + 1
+            traffic = row.get("trafficLimitBytes", 0)
         if not squad:
             await inventory(s)
             option = await choose(s, uid)
@@ -176,19 +223,20 @@ async def checkout(uid, months, currency, request_id, email=None):
         if squad:
             return await one(
                 s,
-                """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email)
-            values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email) returning *""",
+                """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email,demo)
+            values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo) returning *""",
                 id=oid,
                 u=uid,
                 m=months,
                 a=amount,
-                c=currency,
-                d=user["devices"] or int(cfg["devices"]) or tariff["devices"],
-                t=tariff["traffic"],
+                c="MANUAL" if trial else currency,
+                demo=trial,
+                d=limit,
+                t=traffic,
                 q=squad,
                 r=sub.get("remote"),
-                status="paid" if manual else "pending",
-                renew=bool(sub.get("squad")),
+                status="paid" if manual or trial else "pending",
+                renew=bool(months and sub.get("squad")),
                 email=email,
             )
         await alert(
@@ -237,6 +285,12 @@ async def deliver(oid):
             ):
                 raise Problem("Ожидается выдача предыдущего заказа.")
             row = await current(s, uid)
+            if not o["months"] and (
+                not row
+                or row["status"] != "ACTIVE"
+                or datetime.fromisoformat(row["expireAt"]) <= datetime.now(UTC)
+            ):
+                raise Problem("Срок подписки истёк. Проверьте заказ устройства.")
             if not row or not row["activeInternalSquads"]:
                 await inventory(s)
                 slot = await choose(s, uid)
@@ -258,6 +312,33 @@ async def deliver(oid):
         if not o:
             return
         row = await current(s, uid)
+        if not o["months"]:
+            if (
+                not row
+                or row["status"] != "ACTIVE"
+                or datetime.fromisoformat(row["expireAt"]) != o["target_at"]
+                or row["hwidDeviceLimit"] not in (o["devices"] - 1, o["devices"])
+            ):
+                raise Problem(
+                    "Условия подписки изменились. Проверьте заказ устройства."
+                )
+            if row["hwidDeviceLimit"] != o["devices"]:
+                row = await rw.write(uid, row["uuid"], hwidDeviceLimit=o["devices"])
+            sub = await save(s, uid, row)
+            if sub["devices"] != o["devices"]:
+                raise Problem("Панель не подтвердила новый лимит.")
+            await run(
+                s,
+                "update orders set delivery='done',activated_at=now() where id=:i",
+                i=oid,
+            )
+            await notify(
+                s,
+                uid,
+                "issued:" + oid,
+                f"Лимит устройств увеличен до {o['devices']}. Срок подписки не изменился.",
+            )
+            return
         groups = [x["uuid"] for x in row["activeInternalSquads"]] if row else []
         if not groups:
             await inventory(s)
@@ -299,7 +380,9 @@ async def deliver(oid):
             s,
             uid,
             "issued:" + oid,
-            f'<b>1VPN · Подписка {action}</b>\nДо {target:%d.%m.%Y}\n<a href="{escape(sub["url"])}">Подключиться</a>',
+            f"🧪 Тестовая подписка {action}. Подключения к VPN нет."
+            if preview()
+            else f'<b>1VPN · Подписка {action}</b>\nДо {target:%d.%m.%Y}\n<a href="{escape(sub["url"])}">Подключиться</a>',
         )
 
 

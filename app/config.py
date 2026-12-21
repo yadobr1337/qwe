@@ -13,7 +13,21 @@ def env(name, default=""):
 admins = {int(i) for i in env("ADMIN_IDS", "").split(",") if i.strip()}
 
 
+def demo():
+    return env("BILLING_MODE", "demo") != "live"
+
+
+def preview():
+    return demo() and env("LOCAL_PREVIEW") == "1"
+
+
 def validate():
+    if env("LOCAL_PREVIEW"):
+        raise RuntimeError(
+            "Local simulation is only allowed in the separate preview process"
+        )
+    if env("BILLING_MODE", "demo") not in {"live", "demo"}:
+        raise RuntimeError("Invalid BILLING_MODE")
     for key in ("PUBLIC_URL", "REMNAWAVE_URL"):
         url = urlsplit(env(key))
         if (

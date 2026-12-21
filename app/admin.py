@@ -70,6 +70,8 @@ def tariff(value):
 
 
 def setting(key, value):
+    if key == "slot_stars":
+        return str(integer(value, 0, 10000))
     if key == "devices":
         return str(integer(value, 0, 1000))
     if key == "notice" and 1 <= len(value) <= 1000:
@@ -167,6 +169,7 @@ class Panel:
             text = {
                 "notice": "Введите текст техработ, до 1000 символов.",
                 "devices": "Введите лимит для новых заказов. 0 — по тарифу.",
+                "slot_stars": "Цена ещё одного устройства в Stars до окончания подписки. 0 — отключить.",
                 "offer_version": "Новая версия оферты (до 32 символов A–Z, a–z, 0–9, точка, дефис, подчёркивание). Все получат уведомление.",
             }.get(key, "Введите ссылку HTTPS.")
         else:
@@ -252,7 +255,7 @@ class Panel:
                 "maintenance"
                 if key == "notice"
                 else "devices"
-                if key == "devices"
+                if key in ("devices", "slot_stars")
                 else "settings"
             )
         target = int(key)
@@ -445,6 +448,7 @@ class Panel:
                 f"<b>Устройства</b>\nЛимит для новых заказов · {cfg['devices']} (0 — по тарифу). Индивидуальный лимит имеет приоритет.",
                 [
                     ("Изменить глобальный лимит", "ask:set:devices"),
+                    (f"Доп. устройство · {cfg['slot_stars']} ⭐", "ask:set:slot_stars"),
                     ("Найти пользователя", "ask:find"),
                 ],
             )

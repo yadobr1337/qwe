@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from . import core, payments
 from . import templates as t
 from .admin import handle_admin
-from .config import admins
+from .config import admins, demo, preview
 from .db import Problem, alert, many, one, settings, tx
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,8 @@ async def precheckout(query: PreCheckoutQuery):
 
 
 async def invoice(msg, order):
+    if demo():
+        raise Problem("Платежи отключены.")
     if order["status"] != "pending":
         raise Problem("Заказ уже закрыт. Проверьте историю покупок.")
     period = t.PERIODS[order["months"]]
@@ -56,7 +58,7 @@ async def history(uid, page):
     async with tx() as s:
         orders = await many(
             s,
-            """select * from orders where uid=:u and currency!='MANUAL'
+            """select * from orders where uid=:u and (currency!='MANUAL' or demo)
             order by created_at desc,id limit 6 offset :offset""",
             u=uid,
             offset=page * 5,
@@ -67,7 +69,7 @@ async def history(uid, page):
     rows = [
         ("Открыть счёт ⭐", "resume:" + o["id"])
         for o in orders[:5]
-        if o["status"] == "pending" and o["currency"] == "XTR"
+        if not demo() and o["status"] == "pending" and o["currency"] == "XTR"
     ]
     if page:
         rows.append(("‹ Новее", f"history:{page - 1}"))
@@ -93,6 +95,8 @@ async def cabinet(uid, action):
             ("Обновить информацию", "sub"),
             t.BACK,
         ]
+        if preview():
+            sub["url"] = ""
         if sub["status"] == "ACTIVE" and t.link(sub.get("url") or ""):
             rows.insert(0, ("Подключиться", sub["url"]))
         return t.subscription(sub, count), rows
@@ -123,6 +127,8 @@ async def cabinet(uid, action):
         rows.append(("‹ Назад", f"devices:{start // 8 - 1}"))
     if len(devices) > start + 8:
         rows.append(("Далее ›", f"devices:{start // 8 + 1}"))
+    if sub["status"] == "ACTIVE" and sub["devices"]:
+        rows.append(("Добавить устройство", "slot"))
     return body, rows + [("‹ Моя подписка", "sub"), t.BACK]
 
 
@@ -145,11 +151,15 @@ async def page(uid, action, msg):
         return "Доступ ограничен.", [t.SUPPORT]
     if cfg["maintenance"] == "1" and uid not in admins:
         return escape(cfg["notice"]), [("Обновить", "home"), t.SUPPORT]
-    if not version or not t.link(cfg["offer_url"]):
+    if demo() and uid not in admins:
+        return "1VPN · Закрытое тестирование. Продажи пока не открыты.", []
+    if not version or (not demo() and not t.link(cfg["offer_url"])):
         return "Публичная оферта временно недоступна.", [t.SUPPORT]
     if action == t.accept_key(version):
         await core.accept(uid, version)
     elif not user["accepted"]:
+        if demo():
+            return t.TRIAL_TERMS, [("Принимаю условия", t.accept_key(version))]
         return t.OFFER + f"\nВерсия {escape(version)}", [
             ("Публичная оферта", cfg["offer_url"]),
             ("Принимаю условия", t.accept_key(version)),
@@ -171,30 +181,64 @@ async def page(uid, action, msg):
         ]
     if op == "history" and arg.isdecimal() and len(arg) < 7:
         return await history(uid, int(arg))
-    if op in ("buy", "order", "resume"):
+    if op in ("buy", "order", "resume", "slot", "trial"):
         if cfg["paused"] == "1" or cfg["maintenance"] == "1":
             raise Problem("Покупки временно приостановлены.")
+        if op == "slot":
+            price = int(cfg["slot_stars"])
+            if not demo() and not price:
+                raise Problem("Цена дополнительного устройства пока не задана.")
+            label = "Тест без списания" if demo() else f"{price} ⭐"
+            return (
+                "Плюс одно устройство до окончания текущей подписки. Срок не изменится.",
+                [
+                    (label, ("trial" if demo() else "order") + ":0:" + token_hex(12)),
+                    ("‹ Назад", "devices"),
+                ],
+            )
         if op == "buy":
             async with tx() as s:
                 tariffs = await many(
-                    s, "select * from tariffs where enabled and stars>0 order by id"
+                    s,
+                    "select * from tariffs where :demo or (enabled and stars>0) order by id",
+                    demo=demo(),
                 )
             rows = []
             for tariff in tariffs:
                 months = tariff["id"]
                 limit = user["devices"] or int(cfg["devices"]) or tariff["devices"]
                 traffic = t.data_size(tariff["traffic"]) if tariff["traffic"] else "∞"
+                if demo():
+                    rows.append(
+                        (
+                            f"{t.PERIODS[months]} · {limit} устр. · Тест",
+                            f"trial:{months}:{token_hex(12)}",
+                        )
+                    )
+                    continue
                 rows.append(
                     (
                         f"{t.PERIODS[months]} · {limit} устр. · {traffic} · {tariff['stars']} ⭐",
                         f"order:{months}:{token_hex(12)}",
                     )
                 )
+            if demo():
+                return (
+                    "<b>1VPN · Тест без списаний</b>\n\nВыберите срок. "
+                    + (
+                        "Проверяем выдачу без подключения к сети."
+                        if preview()
+                        else "Бот выдаст реальный доступ без оплаты."
+                    ),
+                    rows + [t.BACK],
+                )
             return (
                 "<b>1VPN · Выберите тариф</b>\n\nРазовая оплата в Telegram Stars."
                 if rows
                 else "Нет доступных тарифов."
             ), rows + [t.BACK]
+        if demo() and op != "trial":
+            raise Problem("Платежи отключены.")
         if op == "resume":
             async with tx() as s:
                 order = await one(
@@ -208,8 +252,14 @@ async def page(uid, action, msg):
                 raise Problem("Счёт устарел. Обновите историю покупок.")
         else:
             months, _, nonce = arg.partition(":")
-            if months not in ("1", "3", "12") or len(nonce) != 24:
+            if months not in ("0", "1", "3", "12") or len(nonce) != 24:
                 raise Problem("Обновите список тарифов.")
+            if op == "trial":
+                await core.checkout(uid, int(months), "DEMO", nonce)
+                return (
+                    "Тестовый заказ принят. Списаний нет. Подтверждение придёт после выдачи.",
+                    [("Моя подписка", "sub"), t.BACK],
+                )
             order = await core.checkout(uid, int(months), "XTR", nonce)
         await invoice(msg, order)
         return None
@@ -245,7 +295,11 @@ async def handle(event: Message | CallbackQuery):
                     f"Проверьте платёж Stars пользователя {uid}. Данные не совпали с заказом.",
                 )
         return
-    if not event.from_user or event.from_user.id != uid:
+    if (
+        not event.from_user
+        or event.from_user.id != uid
+        or (preview() and uid not in admins)
+    ):
         return
     if callback:
         with suppress(TelegramBadRequest):
@@ -270,4 +324,6 @@ async def handle(event: Message | CallbackQuery):
         logger.warning("Cabinet error %s", type(exc).__name__)
         body, rows = t.ERROR, [t.SUPPORT, t.BACK]
     show = msg.edit_text if callback else msg.answer
+    if preview():
+        body = "🧪 <b>Тест · VPN имитируется, списаний нет</b>\n\n" + body
     await show(body, reply_markup=t.keyboard(rows), disable_web_page_preview=True)

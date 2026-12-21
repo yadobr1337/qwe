@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from aiogram.types import Update
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from fastapi import FastAPI, Request, HTTPException
-from .config import bot, redis, env, admins, validate
+from .config import bot, redis, env, admins, validate, demo
 from .db import engine, tx, run, one, Problem
 from .ui import dp
 from .payments import hook
@@ -32,6 +32,10 @@ app.include_router(router)
 
 @app.middleware("http")
 async def errors(request, call_next):
+    if demo() and request.url.path.startswith(("/shop", "/yookassa/")):
+        from fastapi.responses import PlainTextResponse
+
+        return PlainTextResponse("Платежи отключены", 403)
     try:
         response = await call_next(request)
     except Exception as exc:

@@ -136,6 +136,7 @@ async def statistics(s, spec):
     sales = await one(
         s,
         """select count(*) as paid,count(*) filter(where renewal) as renewed,
+        count(*) filter(where months=0) as addons,
         count(*) filter(where status='paid' and delivery in ('waiting','planned')) as waiting,
         count(*) filter(where months=1) as m1,count(*) filter(where months=3) as m3,
         count(*) filter(where months=12) as m12,
@@ -158,7 +159,8 @@ async def statistics(s, spec):
         "Активны сейчас": counters["active"],
         "Истекли сейчас": counters["expired"],
         "Новые за период": counters["new"],
-        "Покупки": sales["paid"] - sales["renewed"],
+        "Покупки": sales["paid"] - sales["renewed"] - sales["addons"],
+        "Дополнительные устройства": sales["addons"],
         "Продления": sales["renewed"],
         "Успешные платежи": sales["paid"],
         "Отменённые по дате заказа": sales["canceled"],

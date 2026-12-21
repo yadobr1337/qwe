@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .config import env
+from .config import env, demo
 from .db import Problem, alert, many, notify, one, run, settings, tx
 
 
@@ -28,6 +28,7 @@ def _id(value):
 
 
 async def _api(path, body=None, key=None):
+    _require(not demo())
     auth = (env("YOOKASSA_SHOP_ID"), env("YOOKASSA_SECRET_KEY"))
     if not all(auth):
         raise Problem("Оплата временно недоступна.")
@@ -166,6 +167,8 @@ async def _refund(s, o, rid, amount):
 
 
 async def stars(uid, payload, currency, amount, charge=None, refund=False):
+    if demo() and charge is None:
+        return False
     async with tx() as s:
         o = await _locked(s, payload)
         if (
@@ -338,6 +341,8 @@ async def check(order_id):
 
 
 async def reconcile():
+    if demo():
+        return
     async with tx() as s:
         await run(
             s,

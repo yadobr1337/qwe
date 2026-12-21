@@ -92,7 +92,7 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch):
                     status="ACTIVE",
                     activeInternalSquads=[{"uuid": "s"}],
                     userTraffic={"usedTrafficBytes": 0},
-                    hwidDeviceLimit=5,
+                    hwidDeviceLimit=1,
                     subscriptionUrl="https://example.org/sub",
                 )
             ),
