@@ -4,3 +4,4 @@ Bootstrap PostgreSQL and pin service boundaries — сверяй изменен�
 Reserve squad capacity and recover calendar grants — сверяй изменения с CONTRACT.md и миграциями.
 Add webhook ingress, background processing and VPS deployment — сверяй изменения с CONTRACT.md и миграциями.
 Integrate Stars, standalone YooKassa and recovery checks — сверяй изменения с CONTRACT.md и миграциями.
+Connect Telegram cabinet, administration, campaigns and reporting — сверяй изменения с CONTRACT.md и миграциями.
