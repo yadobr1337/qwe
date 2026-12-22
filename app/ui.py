@@ -372,6 +372,15 @@ async def handle(
         if await handle_admin(event):
             return
         await core.register(uid, event.from_user.username)
+        if not callback and (command == "/login" or msg.text == "/start login"):
+            from .portal_auth import login_code
+
+            body = await login_code(uid, event.from_user.first_name)
+            if body:
+                await msg.answer(
+                    body, protect_content=True, disable_web_page_preview=True
+                )
+                return
         action = (
             event.data or "home"
             if callback

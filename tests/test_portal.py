@@ -101,3 +101,33 @@ async def test_blocked_no_disclosure(monkeypatch):
         for path in ["subscription", "qr", "history"]:
             assert (await c.get("/portal/" + path)).status_code == 403
     sync.assert_not_called()
+
+
+async def test_bot_login_code(monkeypatch):
+    from fakeredis.aioredis import FakeRedis
+    import re
+
+    app = FastAPI()
+    app.include_router(portal.router)
+    base = "https://portal.example.org"
+    monkeypatch.setenv("SITE_URL", base)
+    monkeypatch.setenv("LOGIN_BOT_NAME", "sample_bot")
+    monkeypatch.setenv("TELEGRAM_CLIENT_SECRET", "")
+    monkeypatch.setattr(auth, "redis", FakeRedis(decode_responses=True))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=base
+    ) as c:
+        assert "/login" in (await c.get("/portal/login")).text
+        code = re.search(
+            "<code>(.+)</code>", await auth.login_code(123, "Alice")
+        ).group(1)
+        assert (await c.post("/portal/code", data={"code": code})).status_code == 403
+        c.headers.update({"Origin": base})
+        assert (
+            await c.post("/portal/code?admin=1", data={"code": code})
+        ).status_code == 303
+        u = (await c.get("/portal/session")).json()
+        assert u["uid"] == 123 and not u["verified"]
+        assert (
+            "недействителен" in (await c.post("/portal/code", data={"code": code})).text
+        )

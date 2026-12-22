@@ -6,13 +6,15 @@ import hashlib
 import json
 import secrets
 import time
+import re
+from html import escape
 from urllib.parse import urlencode
 
 import httpx
 import jwt
 import pyotp
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 
 from . import core
 from .config import admins, env, redis
@@ -55,7 +57,9 @@ async def login(request: Request, admin: bool = False):
     base = origin(request)
     await limit("login:" + request.client.host, 20)
     if not env("TELEGRAM_CLIENT_ID") or not env("TELEGRAM_CLIENT_SECRET"):
-        return RedirectResponse("/?error=setup", 303)
+        if not code_login_enabled():
+            return RedirectResponse("/?error=setup", 303)
+        return login_page(admin)
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     await redis.set("oidc:" + state, json.dumps([base, verifier, admin]), ex=300)
@@ -231,3 +235,85 @@ async def totp(request: Request):
     ):
         raise HTTPException(403, "Проверьте код или дождитесь нового.")
     return await issue(request, dict(u, verified=True))
+
+
+def code_login_enabled():
+    return bool(re.fullmatch(r"[a-zA-Z0-9_]{5,32}", env("LOGIN_BOT_NAME"))) and not (
+        env("TELEGRAM_CLIENT_ID") and env("TELEGRAM_CLIENT_SECRET")
+    )
+
+
+def pin_key(pin):
+    return "portal:code:" + hashlib.sha256(pin.encode()).hexdigest()
+
+
+async def login_code(uid, name):
+    if not code_login_enabled():
+        return None
+    if not await redis.set("portal:login-rate:" + str(uid), "1", ex=15, nx=True):
+        return "Запросите новый код через 15 секунд."
+    pin = secrets.token_urlsafe(16)
+    await redis.set(pin_key(pin), json.dumps([uid, name]), ex=180, nx=True)
+    site = escape(env("SITE_URL") or env("PUBLIC_URL"))
+    return f"<b>Вход в 1VPN</b>\n\nКод действует 3 минуты для {site}\n<code>{pin}</code>\n\nНикому не сообщайте код. Введите его только на сайте 1VPN."
+
+
+def login_page(admin, failed=False):
+    target = "/portal/code" + ("?admin=1" if admin else "")
+    bot = env("LOGIN_BOT_NAME")
+    notice = (
+        "Код недействителен. Запросите новый код."
+        if failed
+        else "Код действует 3 минуты."
+    )
+    return HTMLResponse(
+        f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход в 1VPN</title>
+    <link rel="stylesheet" href="/portal/static/portal.css"></head><body>
+    <header><a class="brand" href="/">1<span>/</span>VPN</a></header><main><section class="box">
+    <h2>Вход через Telegram</h2><p>Откройте бота и нажмите «Запустить» или отправьте /login в личном чате.</p>
+    <a class="btn" target="_blank" rel="noopener noreferrer" href="https://t.me/{bot}?start=login">Открыть @{bot}</a>
+    <form method="post" action="{target}"><p>{notice}</p><label>Код из Telegram
+    <input required name="code" maxlength="24" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
+    <div class="actions"><button class="primary">Войти</button></div></form></section></main></body></html>""",
+        headers={
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/code")
+async def exchange(request: Request, admin: bool = False):
+    from urllib.parse import parse_qs
+
+    host = origin(request)
+    if (
+        not code_login_enabled()
+        or request.headers.get("origin") != host
+        or request.headers.get("content-type", "").split(";")[0]
+        != "application/x-www-form-urlencoded"
+    ):
+        raise HTTPException(403)
+    await limit("pin:" + request.client.host, 10)
+    data = await request.body()
+    if len(data) > 128:
+        raise HTTPException(400)
+    pin = parse_qs(data.decode("ascii", "ignore")).get("code", [""])[0].strip()
+    raw = (
+        await redis.getdel(pin_key(pin))
+        if re.fullmatch(r"[\w-]{22}", pin, re.ASCII)
+        else None
+    )
+    if not raw:
+        return login_page(admin, True)
+    uid, name = json.loads(raw)
+    user = dict(
+        uid=uid,
+        host=host,
+        name=name or str(uid),
+        picture=None,
+        csrf=secrets.token_urlsafe(32),
+        verified=False,
+    )
+    return await issue(request, user, "/admin" if admin and uid in admins else "/")
