@@ -427,6 +427,16 @@ async def handle(
             if callback
             else ("support" if command in ("/support", "/paysupport") else "home")
         )
+        if not callback and command == "/start" and not demo():
+            payload = (msg.text or "").partition(" ")[2]
+            if payload == "mini_slot":
+                action = "slot"
+            elif (
+                payload.startswith("mini_plan_")
+                and payload[10:].isdecimal()
+                and len(payload) <= 19
+            ):
+                action = "calc:" + payload[10:] + ":0"
         result = await page(uid, action, msg)
         if result is None:
             return

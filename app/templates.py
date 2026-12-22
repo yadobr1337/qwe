@@ -5,6 +5,7 @@ from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
+MINI = "Войти в веб-версию"
 MSK = timezone(timedelta(hours=3))
 PERIODS = {
     0: "Дополнительное устройство",

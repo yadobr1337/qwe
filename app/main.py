@@ -8,7 +8,7 @@ from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse, PlainTextResponse
 
-from . import portal, dashboard
+from . import portal, dashboard, mini
 from .config import admins, bot, demo, env, redis, validate
 from .db import Problem, engine, one, run, tx
 from .payments import hook
@@ -36,6 +36,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 app.include_router(router)
 app.include_router(portal.router)
 app.include_router(dashboard.router)
+app.include_router(mini.router)
 
 
 @app.middleware("http")
@@ -72,7 +73,8 @@ async def errors(request, call_next):
     response.headers["Referrer-Policy"] = (
         "same-origin" if path == "/portal/login" else "no-referrer"
     )
-    response.headers["X-Frame-Options"] = "DENY"
+    if path not in {"/mini", "/mini/"}:
+        response.headers["X-Frame-Options"] = "DENY"
     return response
 
 

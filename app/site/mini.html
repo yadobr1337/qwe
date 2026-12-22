@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070e20">
+<title>1VPN · Личный кабинет</title>
+<link rel="stylesheet" href="/mini/static/mini.css">
+<script src="https://telegram.org/js/telegram-web-app.js?65" async></script>
+<script defer src="/mini/static/mini.js"></script>
+</head>
+<body>
+<svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="glass" x2=".95" y2="1"><stop stop-color="#b5ecff"/><stop offset=".18" stop-color="#4f97ff"/><stop offset=".48" stop-color="#123cb6"/><stop offset=".79" stop-color="#4f86ff"/><stop offset="1" stop-color="#afffec"/></linearGradient>
+<linearGradient id="face" x1=".2" y1="0" x2=".7" y2="1"><stop stop-color="#75acff"/><stop offset=".4" stop-color="#3259e8"/><stop offset=".95" stop-color="#112994"/></linearGradient>
+<linearGradient id="edge" x2=".8" y2="1"><stop stop-color="white"/><stop offset=".51" stop-color="#7facff"/><stop offset="1" stop-color="#a5f3d0"/></linearGradient>
+<path id="shape" d="M92 16 Q118 32 148 34 L148 83 Q148 126 92 153 Q36 126 36 83 L36 34 Q66 32 92 16Z"/>
+<g id="mark"><path fill="white" d="M0 16 24 0H43L25 58H6L15 29 3 35Z"/><path fill="#a5f3d0" d="M49 14H68L54 58H35Z"/></g>
+<symbol id="art" viewBox="0 0 192 178">
+<ellipse cx="92" cy="94" rx="98" ry="36" transform="rotate(-32 92 94)" fill="none" stroke="#719fff" opacity=".52"/>
+<g transform="rotate(10 92 94)">
+<use href="#shape" transform="translate(9 3)" fill="url(#glass)" stroke="#77a8ff"/>
+<use href="#shape" fill="url(#face)" stroke="url(#edge)" stroke-width="3"/>
+<use href="#shape" transform="translate(10 10) scale(.89)" fill="none" stroke="#bce3ff" opacity=".56"/>
+<path d="M92 18Q118 34 146 36V82Q146 125 92 150" fill="#041473" opacity=".21"/>
+<path d="M38 36Q68 33 92 18L121 31 44 108Q38 96 38 81Z" fill="#fff" opacity=".09"/>
+<use href="#mark" transform="translate(60 53) scale(.93)"/>
+</g>
+<path d="M9 142C25 175 175 89 175 45" fill="none" stroke="url(#edge)" stroke-width="1.6"/>
+<circle cx="145" cy="88" r="4" fill="#a5f3d0"/>
+<path fill="#dcfff6" d="m36 17 2 9 9 2-9 2-2 9-2-9-9-2 9-2Zm123 95 2 7 7 2-7 2-2 7-2-7-7-2 7-2Z"/>
+</symbol>
+</defs></svg>
+<div class="shell">
+<header><div class="brand"><svg viewBox="0 0 68 58"><use href="#mark"/></svg><strong>VPN</strong></div><span id="name"></span><button aria-label="Обновить" id="refresh" data-act="refresh" hidden></button></header>
+<main id="view" aria-live="polite"><div class="loading">Открываем ваш кабинет…</div></main>
+<nav hidden aria-label="Разделы"></nav>
+</div>
+<dialog aria-labelledby="modal-title"></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

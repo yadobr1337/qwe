@@ -2,7 +2,12 @@
 
 from secrets import token_hex
 
-from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    WebAppInfo,
+)
 
 from . import templates as t
 from .config import env
@@ -138,6 +143,8 @@ def keyboard(rows, *, admin_grid=False, broadcast=False):
     for i, (label, value) in enumerate(rows):
         url = t.link(value)
         args = {"url": value} if url else {"callback_data": value}
+        if not broadcast and value == "mini:open":
+            args = {"web_app": WebAppInfo(url=env("PUBLIC_URL").rstrip("/") + "/mini")}
         if not broadcast and label in (t.COPY, t.IMPORT) and url and len(value) <= 256:
             args = {"copy_text": CopyTextButton(text=value)}
         danger = value.startswith(("unlink:", "confirm:", "a:block:", "b:stop:")) or (
@@ -275,6 +282,8 @@ def menu(user, cfg, admin, eligible):
             HISTORY,
         ]
     )
+    if t.link(env("PUBLIC_URL")):
+        rows.insert(1, (t.MINI, "mini:open"))
     for key, label in (("site_url", "Сайт"), ("channel_url", "Канал")):
         if key == "site_url" and env("ADMIN_ONLY") == "1":
             continue
