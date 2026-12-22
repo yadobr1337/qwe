@@ -187,11 +187,15 @@ async def identity(req: Request, optional=False):
 @router.get("/session")
 async def session(request: Request):
     u = await identity(request, True)
-    return (
+    result = (
         dict(u, admin=u["uid"] in admins)
         if u
         else {"uid": None, "verified": False, "admin": False}
     )
+
+    if env("ADMIN_ONLY") == "1" and code_login_enabled():
+        result["bot"] = env("LOGIN_BOT_NAME")
+    return result
 
 
 @router.post("/logout")
@@ -317,3 +321,47 @@ async def exchange(request: Request, admin: bool = False):
         verified=False,
     )
     return await issue(request, user, "/admin" if admin and uid in admins else "/")
+
+
+async def admin_link(uid):
+    """Issue a single-use first factor only for an authenticated private bot chat."""
+    base = (env("ADMIN_URL") or env("PUBLIC_URL")).rstrip("/")
+    if uid not in admins or not base.startswith("https://"):
+        return None
+    token = secrets.token_urlsafe(32)
+    key = "admin:" + pin_key(token)
+    if not await redis.set(key, json.dumps([uid, base]), nx=True, ex=180):
+        return None
+    return base + "/admin#login=" + token
+
+
+@router.post("/admin-link")
+async def open_admin(request: Request):
+    base = origin(request)
+    if (
+        not admin_host(request)
+        or request.headers.get("origin") != base
+        or request.headers.get("x-1vpn-login") != "1"
+    ):
+        raise HTTPException(403, "Откройте ссылку из личного чата с ботом.")
+    await limit("admin-link:" + request.client.host, 25)
+    data = await request.body()
+    if not re.fullmatch(rb"[A-Za-z0-9_-]{43}", data):
+        raise HTTPException(400, "Некорректная ссылка.")
+    raw = await redis.getdel("admin:" + pin_key(data.decode()))
+    if not raw:
+        raise HTTPException(410, "Ссылка устарела или уже использована.")
+    uid, host = json.loads(raw)
+    if host != base or uid not in admins:
+        raise HTTPException(403, "Вход недоступен.")
+    return await issue(
+        request,
+        dict(
+            uid=uid,
+            host=base,
+            name=str(uid),
+            picture=None,
+            csrf=secrets.token_urlsafe(32),
+            verified=False,
+        ),
+    )

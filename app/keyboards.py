@@ -276,6 +276,8 @@ def menu(user, cfg, admin, eligible):
         ]
     )
     for key, label in (("site_url", "Сайт"), ("channel_url", "Канал")):
+        if key == "site_url" and env("ADMIN_ONLY") == "1":
+            continue
         if t.link(cfg.get(key, "")):
             rows.append((label, cfg[key]))
     if admin:
@@ -291,3 +293,16 @@ def review(plan, count, low, high, total):
         (t.BACK, "buy" if plan else "devices"),
         BACK,
     ]
+
+
+def web_admin(link):
+    return InlineKeyboardButton(
+        text="Открыть в браузере",
+        url=link,
+        **(
+            {"style": "primary"}
+            if env("PLAIN_BUTTONS") != "1"
+            and "style" in InlineKeyboardButton.model_fields
+            else {}
+        ),
+    )

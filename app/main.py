@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse, PlainTextResponse
 
 from . import portal, dashboard
 from .config import admins, bot, demo, env, redis, validate
@@ -39,19 +40,38 @@ app.include_router(dashboard.router)
 
 @app.middleware("http")
 async def errors(request, call_next):
+    path = request.url.path
+    if env("ADMIN_ONLY") == "1":
+        if path in {"/", "/portal/login", "/portal/code", "/admin/"}:
+            return RedirectResponse(
+                "/admin",
+                303,
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
+        if path.startswith(("/portal", "/shop")) and path not in {
+            "/portal/session",
+            "/portal/logout",
+            "/portal/totp",
+            "/portal/admin-link",
+            "/portal/static/Inter.ttf",
+        }:
+            return PlainTextResponse(
+                "Личный кабинет временно отключён.",
+                404,
+                headers={"Cache-Control": "no-store"},
+            )
     if demo() and request.url.path.startswith(("/shop", "/yookassa/")):
-        from fastapi.responses import PlainTextResponse
-
         return PlainTextResponse("Платежи отключены", 403)
     try:
         response = await call_next(request)
     except Exception as exc:
         logging.error("Request failure: %s", type(exc).__name__)
-        from fastapi.responses import PlainTextResponse
 
         return PlainTextResponse("Сервис временно недоступен", 503)
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Referrer-Policy"] = (
+        "same-origin" if path == "/portal/login" else "no-referrer"
+    )
     response.headers["X-Frame-Options"] = "DENY"
     return response
 

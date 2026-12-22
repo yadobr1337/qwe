@@ -372,7 +372,28 @@ async def handle(
         if await handle_admin(event):
             return
         await core.register(uid, event.from_user.username)
-        if not callback and (command == "/login" or msg.text == "/start login"):
+        if not callback and (
+            command == "/login" or msg.text in ("/start login", "/start admin_web")
+        ):
+            if env("ADMIN_ONLY") == "1" or msg.text == "/start admin_web":
+                from .portal_auth import admin_link
+
+                link = await admin_link(uid)
+                if link:
+                    from aiogram.types import InlineKeyboardMarkup
+
+                    await msg.answer(
+                        "<b>Веб-админка</b>\n\nСсылка действует 3 минуты. Не пересылайте её. После перехода введите код из приложения-аутентификатора.",
+                        reply_markup=InlineKeyboardMarkup(
+                            inline_keyboard=[[kb.web_admin(link)]]
+                        ),
+                        protect_content=True,
+                    )
+                else:
+                    await msg.answer(
+                        "Веб-кабинет временно отключён. Управляйте подпиской через /start."
+                    )
+                return
             from .portal_auth import login_code
 
             body = await login_code(uid, event.from_user.first_name)

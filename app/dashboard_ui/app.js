@@ -19,9 +19,28 @@ const card=u=>'<a href="#card/'+esc(u)+'">'+esc(u)+'</a>';
 const log=rows=>table('Время|Администратор|Действие',rows.map(r=>[dt(r.created_at),r.uid,esc(r.action)]));
 const sqopt=rows=>Object.fromEntries(rows.filter(r=>r.present).map(r=>[r.id,r.name]));
 function toast(msg){clearTimeout(timer);$('#toast').textContent=msg;$('#toast').hidden=false;timer=setTimeout(()=>$('#toast').hidden=true,5000)}
+async function request(url,options={}){
+ const read=!options.method;
+ for(let attempt=0;attempt<(read?2:1);attempt++){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),read?12000:55000);
+  try{
+   const r=await fetch(url,{...options,signal:controller.signal,cache:'no-store',credentials:'same-origin'});
+   if(read && attempt===0 && [502,503,504].includes(r.status))continue;
+   return r;
+  }catch{
+   if(!read || attempt)throw Error(read?'Не удалось загрузить данные. Проверьте соединение и обновите страницу.':'Нет ответа от сервера. Проверьте результат перед повтором.');
+  }finally{clearTimeout(timeout)}
+ }
+}
+function loginPrompt(message){
+ $('h1').textContent='Вход в админку';
+ const url=user?.bot?'https://t.me/'+encodeURIComponent(user.bot)+'?start=admin_web':'/portal/login?admin=1';
+ view.innerHTML='<section class="signin"><strong>1<span>/</span>VPN</strong><h2>'+esc(message || 'Войдите через Telegram')+'</h2><p>Откройте бота и нажмите «Открыть в браузере». Если Telegram предложит запустить бота, нажмите «Запустить».</p><a class="primary" href="'+esc(url)+'">Открыть бота</a><p>Одноразовая ссылка действует 3 минуты.</p></section>';
+}
 async function api(url,data){
- const r=await fetch(url,data?{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':user.csrf},body:JSON.stringify(data)}:{cache:'no-store'});
- if(r.status===401){location.replace('/?admin=1');throw Error('Войдите заново')}
+ const r=await request(url,data?{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':user.csrf},body:JSON.stringify(data)}:{cache:'no-store'});
+ if(r.status===401){location.replace('/admin');throw Error('Войдите заново')}
  const json=await r.json().catch(()=>({}));
  if(!r.ok)throw Error(typeof json.detail==='string'?json.detail:'Не удалось выполнить запрос. Попробуйте позже.');
  return json;
@@ -109,17 +128,24 @@ function route(){
 }
 async function start(){
  try{
+ let warning='';
+ if(location.hash.startsWith('#login=')){
+  const key=location.hash.slice(7);
+  history.replaceState(null,'','/admin');
+  const response=await request('/portal/admin-link',{method:'POST',headers:{'X-1VPN-Login':'1','Content-Type':'text/plain'},body:key});
+  if(!response.ok)warning=response.status===410?'Ссылка уже использована или устарела':'Запросите новую ссылку в боте';
+ }
  user=await api('/portal/session');
- if(!user.uid){location.replace('/?admin=1');return}
+ if(!user.uid){loginPrompt(warning);return}
  $('#logout').hidden=false;
  if(!user.admin){view.textContent='Доступ ограничен.';return}
- if(!user.verified){view.innerHTML=section('Подтвердите вход',form('totp','<label>Код из приложения<input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>','Войти','primary'));return}
+ if(!user.verified){$('h1').textContent='Вход в админку';view.innerHTML=section('Подтвердите вход','<p>Введите 6 цифр из приложения-аутентификатора для 1VPN.</p>'+form('totp','<label>Код из приложения<input name="code" inputmode="numeric" maxlength="6" autofocus pattern="[0-9]{6}" autocomplete="one-time-code" required></label>','Войти','primary'));return}
  $('#menu').hidden=false;
  $('#menu').innerHTML=Object.entries(pages).map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('');
  $('#menu').onchange=e=>location.hash=e.target.value;
  $('nav').innerHTML=Object.entries(pages).map(([k,n],i)=>'<a href="#'+k+'"><svg viewBox="0 0 24 24"><path d="'+paths[i]+'"/></svg>'+n+'</a>').join('');
  $('#reload').hidden=false;window.onhashchange=route;route();
- }catch(e){view.textContent=e.message}
+ }catch(e){view.textContent=e.message;$('#reload').hidden=false;$('#reload').onclick=()=>location.reload()}
 }
 view.onclick=e=>{if(e.target.dataset.offset){filter.offset=(filter.offset||0)+Number(e.target.dataset.offset);load()}};
 view.onsubmit=async e=>{
@@ -143,6 +169,6 @@ view.onsubmit=async e=>{
  toast('Готово');await load();
  }catch(err){toast(err.message)}finally{button.disabled=false}
 };
-$('#logout').onclick=async()=>{try{await api('/portal/logout',{});location.replace('/')}catch(e){toast(e.message)}};
+$('#logout').onclick=async()=>{try{await api('/portal/logout',{});location.replace('/admin')}catch(e){toast(e.message)}};
 $('#reload').onclick=load;
 start();

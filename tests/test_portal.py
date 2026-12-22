@@ -131,3 +131,45 @@ async def test_bot_login_code(monkeypatch):
         assert (
             "недействителен" in (await c.post("/portal/code", data={"code": code})).text
         )
+
+
+async def test_admin_only_entry(monkeypatch):
+    from app import main
+    from fakeredis.aioredis import FakeRedis
+    from urllib.parse import urlsplit
+
+    base = "https://admin.example.org"
+    monkeypatch.setenv("ADMIN_ONLY", "1")
+    monkeypatch.setenv("ADMIN_URL", base)
+    monkeypatch.setenv("LOGIN_BOT_NAME", "sample_bot")
+    monkeypatch.setattr(auth, "redis", FakeRedis(decode_responses=True))
+    monkeypatch.setattr(auth, "admins", {123})
+    assert not await auth.admin_link(22)
+    link = urlsplit(await auth.admin_link(123))
+    assert link.path == "/admin" and not link.query
+    token = link.fragment.removeprefix("login=")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url=base
+    ) as c:
+        assert (await c.get("/")).headers["location"] == "/admin"
+        for path in ("/portal/info", "/portal/qr", "/portal/static/portal.js", "/shop"):
+            assert (await c.get(path)).status_code == 404
+        assert (await c.get("/admin")).status_code == 200
+        assert (await c.get("/portal/session")).json()["bot"] == "sample_bot"
+
+        async def submit(origin):
+            return await c.post(
+                "/portal/admin-link",
+                headers={"Origin": origin, "X-1VPN-Login": "1"},
+                content=token,
+            )
+
+        assert (await submit("https://other.invalid")).status_code == 403
+        assert (await submit(base)).status_code == 200
+        assert (await submit(base)).status_code == 410
+        session = (await c.get("/portal/session")).json()
+        assert session["uid"] == 123 and not session["verified"]
+        assert (await c.get("/admin/api/overview")).status_code == 403
+        assert (
+            await c.post("/portal/totp", json={"code": "000000"})
+        ).status_code == 403

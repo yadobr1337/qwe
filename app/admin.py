@@ -103,10 +103,18 @@ class Panel:
         self.key = f"vpn:admin:{self.uid}"
 
     async def show(self, body, buttons=None, back="menu"):
+        markup = kb.admin(list(buttons or []), back)
+        if buttons == MENU:
+            from .portal_auth import admin_link
+
+            link = await admin_link(self.uid)
+            if link:
+                markup.inline_keyboard.insert(0, [kb.web_admin(link)])
+                body += "\n\nСсылка для входа действует 3 минуты. Не пересылайте её."
         await show(
             self.msg,
             body,
-            kb.admin(list(buttons or []), back),
+            markup,
             edit=self.callback,
             plain=True,
         )
