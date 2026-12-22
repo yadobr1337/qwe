@@ -1,11 +1,13 @@
 import time
-from datetime import datetime, UTC, timedelta
-from html import escape
-from uuid import uuid5, NAMESPACE_URL
+from datetime import UTC, datetime, timedelta
+from uuid import NAMESPACE_URL, uuid5
+
 from dateutil.relativedelta import relativedelta
+
 from . import rw
+from . import templates as t
 from .config import admins, demo, preview
-from .db import Problem, tx, one, run, alert, notify, settings
+from .db import Problem, alert, notify, one, run, settings, tx
 
 
 def extend(start, months):
@@ -336,7 +338,7 @@ async def deliver(oid):
                 s,
                 uid,
                 "issued:" + oid,
-                f"Лимит устройств увеличен до {o['devices']}. Срок подписки не изменился.",
+                t.limit_issued(o),
             )
             return
         groups = [x["uuid"] for x in row["activeInternalSquads"]] if row else []
@@ -375,14 +377,8 @@ async def deliver(oid):
             q=sub["squad"],
             i=oid,
         )
-        action = "продлена" if o["renewal"] else "активирована"
         await notify(
-            s,
-            uid,
-            "issued:" + oid,
-            f"🧪 Тестовая подписка {action}. Подключения к VPN нет."
-            if preview()
-            else f'<b>1VPN · Подписка {action}</b>\nДо {target:%d.%m.%Y}\n<a href="{escape(sub["url"])}">Подключиться</a>',
+            s, uid, "issued:" + oid, t.issued(o, target, preview(), sub["url"])
         )
 
 

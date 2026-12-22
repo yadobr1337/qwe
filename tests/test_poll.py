@@ -24,10 +24,11 @@ async def test_offset_advances_only_on_commit(monkeypatch):
     ]
 
 
-def test_closed_home_hides_unconfigured_links():
+def test_closed_home_has_internal_help_without_external_links():
     body, rows = home(1, {"status": None}, {}, True, True)
     assert "списаний нет" in body
-    assert not any(key in ("guide", "support") for _, key in rows)
+    assert ("Помощь", "support") in rows
+    assert not any(key.startswith("https:") for _, key in rows)
     assert keyboard(rows).inline_keyboard[0][0].style == "primary"
     url = "https://example.test/a"
     assert (

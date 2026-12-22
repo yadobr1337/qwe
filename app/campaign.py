@@ -1,7 +1,6 @@
 """PostgreSQL outbox. An ambiguous Telegram result is never auto-replayed."""
 
 import json
-from html import escape
 from uuid import uuid4
 
 from aiogram.exceptions import (
@@ -11,28 +10,15 @@ from aiogram.exceptions import (
 )
 from aiogram.types import CallbackQuery, ForceReply
 
+from . import keyboards as kb
 from . import templates as t
 from .config import admins, bot, redis
 from .db import Problem, many, one, run, tx
+from .navigation import show
+from .templates import AUDIENCES
+from .templates import CAMPAIGN_LABELS as LABELS
 
-AUDIENCES = {
-    "all": "Все пользователи",
-    "active": "Активная подписка",
-    "expired": "Истёкшая подписка",
-    "none": "Без покупок",
-}
-LABELS = {
-    "queued": "Ожидают",
-    "sending": "Отправляются или результат неизвестен",
-    "blocked": "Заблокировали бота",
-    "failed": "Ошибки",
-    "sent": "Доставлено",
-    "draft": "Черновик",
-    "running": "Идёт отправка",
-    "done": "Завершена",
-    "canceled": "Отменено",
-}
-BACK = ("‹ К рассылкам", "b:menu")
+BACK = (t.BACK, "b:menu")
 
 
 async def announce(s, body):
@@ -93,7 +79,7 @@ async def cancel(s, uid, bid):
 
 
 async def send(uid, body, kind, media, buttons):
-    markup = t.keyboard(buttons) if buttons else None
+    markup = kb.keyboard(buttons, broadcast=True) if buttons else None
     if kind == "photo":
         return await bot.send_photo(uid, media, caption=body, reply_markup=markup)
     if kind == "video":
@@ -152,11 +138,11 @@ async def reminders(s):
         s,
         """insert into notifications(key,uid,body)
         select 'expiry:' || uid || ':' || extract(epoch from expires_at) || ':' || period,
-          uid,'<b>1VPN · Подписка</b>' || chr(10) ||
-          case when period=0 then 'Срок подписки истёк '
-            else 'Срок подписки истекает ' end ||
-          to_char(expires_at at time zone 'Europe/Moscow','DD.MM.YYYY HH24:MI') ||
-          ' МСК. Продлить подписку можно в личном кабинете.'
+          uid,case when period=0 then cast(:ended as text)
+          else cast(:header as text) || case when period=1 then cast(:day as text)
+          when period=3 then cast(:three as text) else cast(:week as text) end end ||
+          chr(10)||chr(10)||'<b>'||to_char(expires_at at time zone 'Europe/Moscow','DD.MM.YYYY HH24:MI') ||
+          ' МСК</b>' || chr(10)||chr(10)||cast(:hint as text)
         from (select v.uid,v.expires_at,case
           when expires_at<=now() then 0 when expires_at<=now()+interval '24 hours' then 1
           when expires_at<=now()+interval '3 days' then 3 else 7 end as period
@@ -164,6 +150,12 @@ async def reminders(s):
           where not u.unreachable and not u.blocked and status in ('ACTIVE','EXPIRED','LIMITED')
           and expires_at between now()-interval '24 hours' and now()+interval '7 days') due
         on conflict do nothing""",
+        ended=t.REMINDER_END,
+        header=t.REMINDER_ACTIVE,
+        day=t.REMINDER_DAY,
+        three=t.REMINDER_THREE,
+        week=t.REMINDER_WEEK,
+        hint=t.REMINDER_HINT,
     )
 
 
@@ -194,13 +186,12 @@ async def preview(uid, row):
     revision = t.token(json.dumps(row["buttons"]))[:10]
     await bot.send_message(
         uid,
-        "Предпросмотр выше. Аудитория — "
-        + escape(AUDIENCES.get(row["audience"], row["audience"])),
-        reply_markup=t.keyboard(
+        t.audience_preview(AUDIENCES.get(row["audience"], row["audience"])),
+        reply_markup=kb.keyboard(
             [
-                ("Добавить или заменить кнопки", f"b:buttons:{bid}"),
-                ("Подтвердить отправку", f"b:send:{bid}:{revision}"),
-                ("Отменить", f"b:stop:{bid}"),
+                (t.CAMPAIGN_SEND, f"b:send:{bid}:{revision}"),
+                (t.CAMPAIGN_EDIT, f"b:buttons:{bid}"),
+                (t.CANCEL, f"b:stop:{bid}"),
             ]
         ),
     )
@@ -231,7 +222,7 @@ async def handle_campaign(event):
                 msg,
                 uid,
                 "compose:" + arg,
-                "Ответьте на это сообщение текстом, фото или видео. Можно использовать форматирование Telegram.",
+                t.CAMPAIGN_NEW,
             )
             or True
         )
@@ -241,7 +232,7 @@ async def handle_campaign(event):
                 msg,
                 uid,
                 "links:" + bid,
-                "Ответьте списком до восьми кнопок, по одной в строке. Формат — Название | https://example.org",
+                t.CAMPAIGN_BUTTONS,
             )
             or True
         )
@@ -252,7 +243,7 @@ async def handle_campaign(event):
         if op == "menu":
             rows = [(label, "b:new:" + key) for key, label in AUDIENCES.items()]
             rows += [
-                ("Сквад · " + r["name"][:40], "b:new:squad:" + r["id"])
+                (t.SQUAD + " · " + r["name"][:40], "b:new:squad:" + r["id"])
                 for r in await many(
                     s, "select id,name from squads where present order by name limit 70"
                 )
@@ -269,10 +260,8 @@ async def handle_campaign(event):
                     u=uid,
                 )
             ]
-            rows.append(("‹ Администрирование", "a:menu"))
-            body = (
-                "<b>Рассылки</b>\nВыберите аудиторию или откройте последнюю рассылку."
-            )
+            rows.append((t.BACK, "a:menu"))
+            body = t.CAMPAIGN_MENU
         elif not callback and op == "compose":
             kind, media = (
                 ("photo", msg.photo[-1].file_id)
@@ -280,7 +269,7 @@ async def handle_campaign(event):
                 else (("video", msg.video.file_id) if msg.video else ("text", None))
             )
             if not msg.text and not media:
-                raise Problem("Поддерживаются только текст, фото и видео.")
+                raise Problem(t.MEDIA_ONLY)
             bid = uuid4().hex
             preview_row = await one(
                 s,
@@ -299,9 +288,7 @@ async def handle_campaign(event):
                 if not buttons:
                     raise ValueError
             except ValueError:
-                raise Problem(
-                    "Проверьте название и HTTPS-ссылку каждой кнопки. Ответьте на запрос ещё раз."
-                ) from None
+                raise Problem(t.BUTTON_FORMAT) from None
             preview_row = await one(
                 s,
                 """update broadcasts set buttons=cast(:buttons as jsonb)
@@ -311,7 +298,7 @@ async def handle_campaign(event):
                 u=uid,
             )
             if not preview_row:
-                raise Problem("Черновик закрыт.")
+                raise Problem(t.DRAFT_CLOSED)
         elif callback and op in ("stat", "stop", "send"):
             row = await one(
                 s,
@@ -320,10 +307,10 @@ async def handle_campaign(event):
                 u=uid,
             )
             if not row:
-                raise Problem("Рассылка не найдена.")
+                raise Problem(t.BROADCAST_MISSING)
             if op == "send":
                 if revision != t.token(json.dumps(row["buttons"]))[:10]:
-                    raise Problem("Кнопки изменились. Подтвердите новый предпросмотр.")
+                    raise Problem(t.BUTTONS_CHANGED)
                 await start(s, uid, bid)
             elif op == "stop":
                 await cancel(s, uid, bid)
@@ -332,7 +319,7 @@ async def handle_campaign(event):
             status = (await one(s, "select status from broadcasts where id=:b", b=bid))[
                 "status"
             ]
-            body = "<b>Рассылка · " + LABELS[status] + "</b>"
+            body = t.campaign_state(LABELS[status])
             for stat in await many(
                 s,
                 "select status,count(*) as n from notifications where broadcast=:b group by status",
@@ -341,12 +328,12 @@ async def handle_campaign(event):
                 body += f"\n{LABELS[stat['status']]}: {stat['n']}"
             if status == "running":
                 rows = [
-                    ("Обновить", "b:stat:" + bid),
-                    ("Остановить", "b:stop:" + bid),
+                    (t.REFRESH, "b:stat:" + bid),
+                    (t.STOP, "b:stop:" + bid),
                     BACK,
                 ]
         else:
-            raise Problem("Откройте раздел рассылок заново.")
+            raise Problem(t.REOPEN_CAMPAIGN)
         await run(
             s,
             "insert into audit(uid,action) values(:u,:a)",
@@ -356,5 +343,5 @@ async def handle_campaign(event):
     if preview_row:
         await preview(uid, preview_row)
     elif callback:
-        await msg.edit_text(body, reply_markup=t.keyboard(rows))
+        await show(msg, body, kb.keyboard(rows), edit=True)
     return True

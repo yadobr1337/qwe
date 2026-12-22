@@ -5,33 +5,15 @@ from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
-from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
-
 MSK = timezone(timedelta(hours=3))
-BACK = ("‹ В меню", "home")
-SUPPORT = ("🛟 Поддержка", "support")
-MENU = [
-    ("Выбрать тариф", "buy"),
-    ("🔑 Моя подписка", "sub"),
-    ("📱 Устройства", "devices"),
-    ("📖 Подключение", "guide"),
-    ("🧾 История", "history:0"),
-    SUPPORT,
-]
-PLATFORMS = ["iOS", "Android", "Windows", "macOS", "Linux"]
-OFFER = "<b>Добро пожаловать в 1VPN</b>\n\nОзнакомьтесь с публичной офертой и примите условия, чтобы продолжить."
-NO_SUB = "<b>1VPN  /  Подписка</b>\n\nВыберите срок доступа. После активации здесь появится персональная ссылка для подключения."
-GUIDE = "<b>1VPN · Подключение</b>\n\nВыберите платформу. Ссылка для импорта находится в разделе «Моя подписка»."
-SUPPORT_TEXT = "<b>1VPN · Поддержка</b>\n\nПо вопросам оплаты укажите номер заказа. Не передавайте ссылку на подписку."
-PAY_ERROR = "Не удалось подтвердить заказ. Проверьте подписку и создайте новый счёт."
-ERROR = "Сервис временно недоступен. Попробуйте позже."
 PERIODS = {0: "Дополнительное устройство", 1: "1 месяц", 3: "3 месяца", 12: "1 год"}
-TRIAL_TERMS = """<b>Добро пожаловать в 1VPN</b>
-<i>Закрытый тест  ·  Бесплатно</i>
+TRIAL_TERMS = """<b>Условия тестирования</b>
+
+Тестовый режим · списаний нет
 
 Здесь вы сможете подключить VPN, продлить доступ и управлять устройствами.
 
-<b>Условия тестирования  ·  trial-1</b>
+<blockquote expandable>Редакция trial-1
 
 1. Доступ предоставляется приглашённому администратору для проверки подключения, выдачи и продления VPN. Участие бесплатно. Карта не нужна, списаний и автоматического перехода на платный тариф нет.
 
@@ -39,7 +21,7 @@ TRIAL_TERMS = """<b>Добро пожаловать в 1VPN</b>
 
 3. Используйте сервис только законно. Запрещены спам, атаки на чужие системы и передача персональной ссылки другим лицам. При нарушении доступ может быть приостановлен.
 
-4. Для работы учитываются Telegram ID и имя пользователя, факт принятия условий, заказы, идентификатор VPN, срок, объём трафика и сведения о зарегистрированных устройствах. Данные обрабатываются ботом и панелью VPN для предоставления доступа и устранения ошибок.
+4. Для работы учитываются Telegram ID и имя пользователя, факт принятия условий, заказы, идентификатор VPN, срок, объём трафика и сведения о зарегистрированных устройствах. Данные обрабатываются ботом и панелью VPN для предоставления доступа и устранения ошибок.</blockquote>
 
 Нажимая «Принимаю условия», вы соглашаетесь с правилами теста. Для отказа не активируйте доступ или прекратите использование. Для платных услуг потребуется отдельное согласие."""
 
@@ -78,132 +60,702 @@ def buttons(text):
     return rows
 
 
-def home(uid, user, cfg, admin, trial):
-    active = (
-        user["status"] == "ACTIVE"
-        and user["expires_at"]
-        and user["expires_at"] > datetime.now(UTC)
-    )
-    body = "<b>1VPN  /  Личный кабинет</b>\n\n"
-    if active:
-        body += (
-            f"🟢  <b>Подписка активна</b>\nДо {date(user['expires_at'])}\n"
-            f"Лимит устройств · {user['slots'] or '∞'}\n\n"
-            "Откройте подписку, чтобы получить ссылку для подключения."
-        )
-        rows = [("Открыть подписку", "sub"), ("Продлить", "buy"), MENU[2]]
-    else:
-        body += (
-            "<b>Подписка неактивна</b>"
-            if user["status"]
-            else "<b>Начните с выбора тарифа</b>"
-        )
-        body += "\nПосле активации вы получите ссылку для подключения VPN."
-        rows = [MENU[0], MENU[1], MENU[2]]
-    if trial:
-        body += "\n\n🧪 <i>Тестовый режим · списаний нет</i>"
-    body += f"\n<code>ID {uid}</code>"
-    rows.append(MENU[4])
-    if any(link(cfg.get(p.lower(), "")) for p in PLATFORMS):
-        rows.append(MENU[3])
-    if link(cfg.get("support", "")):
-        rows.append(SUPPORT)
-    if admin:
-        rows.append(("⚙️ Администрирование", "a:menu"))
-    return body, rows
+LABELS = {
+    "support": "Поддержка",
+    "offer_url": "Оферта",
+    "offer_version": "Версия оферты",
+    "ios": "iOS",
+    "android": "Android",
+    "windows": "Windows",
+    "macos": "macOS",
+    "linux": "Linux",
+}
+PROMPTS = {
+    "find": "Введите Telegram ID, @username или UUID Remnawave.",
+    "filter": "Введите фильтр по образцу\n<code>id номер_заказа_или_платежа</code>\n<code>user 12345</code>\n<code>status paid</code> (pending, paid, canceled, refunded)\n<code>rub 299,99</code> или <code>xtr 100</code>\n<code>date 2026-12-01</code> (создание, МСК)",
+    "period": "Укажите период включительно, например <code>2026-01-01,2026-02-28</code>.",
+    "tariff": "Введите цену в ₽, цену в Stars, устройства и трафик в ГиБ (0 — без лимита). Например <code>299 200 5 0</code>.",
+    "squad": "Введите вместимость и приоритет через пробел. Меньший приоритет выбирается первым.",
+    "days": "На сколько дней изменить срок? Например 7 или -3.",
+    "limit": "Введите индивидуальный лимит устройств от 1 до 1000.",
+    "move": "Введите UUID целевого сквада из раздела «Сквады».",
+    "note": "Введите персональное уведомление, до 2000 символов.",
+    "grant": "Укажите срок ручной выдачи в месяцах (1, 3 или 12).",
+}
 
 
-def keyboard(rows):
-    layout = []
-    previous = None
-    for label, value in rows:
-        args = {"url": value} if link(value) else {"callback_data": value}
-        if label == "Скопировать ссылку" and link(value) and len(value) <= 256:
-            args = {"copy_text": CopyTextButton(text=value)}
-        if label in (
-            "Открыть подписку",
-            "Выбрать тариф",
-            "Подключиться",
-        ) or value.startswith("accept:"):
-            args["style"] = "primary"
-        button = InlineKeyboardButton(text=label, **args)
-        if (
-            (previous, value)
-            in {
-                ("sub", "devices"),
-                ("buy", "devices"),
-                ("history:0", "guide"),
-                ("history:0", "support"),
-            }
-            and len(layout[-1]) == 1
-            and layout[-1][0].style is None
-        ):
-            layout[-1].append(button)
-        else:
-            layout.append([button])
-        previous = value
-    return InlineKeyboardMarkup(inline_keyboard=layout)
+HOME_TITLE = "Личный кабинет"
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+PLATFORMS = {
+    "ios": "iPhone",
+    "android": "Android",
+    "windows": "Windows",
+    "macos": "macOS",
+    "linux": "Linux",
+}
+BACK = "‹ Назад"
+MENU_BACK = "‹ В меню"
+COPY = "Скопировать ссылку"
+IMPORT = "Скопировать для импорта"
+CONNECT = "Подключиться"
+BUY = "Выбрать тариф"
+RENEW = "Продлить"
+DEVICES = "Устройства"
+HISTORY = "История"
+HELP = "Помощь"
+ADMIN = "Администрирование"
+GUIDE = "Инструкция"
+SUB = "Моя подписка"
+REFRESH = "Обновить"
+ACCEPT = "Принимаю условия"
+OFFER_LINK = "Публичная оферта"
+OFFER = "<b>Условия подключения</b>\n\nПрочитайте публичную оферту перед подключением."
+NO_SUB = "<b>Моя подписка</b>\n\nПодписки пока нет.\n\nВыберите тариф. После активации здесь появится ссылка для подключения."
+NO_OFFER = "<b>Условия подключения</b>\n\nОферта недоступна.\n\nПопробуйте позже или откройте помощь."
+GUIDE_TEXT = (
+    "<b>Инструкция</b>\n\nВыберите устройство, на котором хотите подключить VPN."
+)
+MISSING = "<b>Инструкция</b>\n\nСсылка недоступна.\n\nВыберите свою платформу ещё раз."
+HELP_TEXT = (
+    "<b>Помощь</b>\n\nДля подключения откройте инструкцию и выберите устройство."
+)
+HELP_CONTACT = "\n\nПо вопросам оплаты укажите номер из истории. Не отправляйте ссылку на подписку."
+WRITE_SUPPORT = "Написать в поддержку"
+BLOCKED = "<b>Доступ ограничен</b>\n\nОткройте помощь, чтобы проверить способы связи."
+CLOSED = "<b>Закрытый тест</b>\n\nДоступ пока только по приглашению.\n\nПроверьте доступ позже командой /start."
+PAY_ERROR = "Не удалось подтвердить оплату. Проверьте историю перед повторной попыткой."
+ERROR = "<b>Сервис недоступен</b>\n\nНе удалось загрузить данные. Попробуйте ещё раз через минуту.\n\nЕсли вы уже оплатили заказ, сначала проверьте историю."
+TRIAL = "<blockquote>Тестовый режим · списаний нет</blockquote>"
+PREVIEW = (
+    "<blockquote>Тестовый режим · подключение имитируется, списаний нет</blockquote>"
+)
+NEW_ORDER = "<b>Заказ принят</b>\n\nТестовый режим · списаний нет.\n\nДождитесь уведомления о выдаче. Статус можно проверить в разделе «Моя подписка»."
+NO_TARIFFS = "<b>Тарифы</b>\n\nДоступных тарифов пока нет.\n\nВернитесь в меню и попробуйте позже."
+TARIFFS = "<b>Тарифы</b>\n\nРазовая оплата в Telegram Stars.\n\nВыберите срок подписки."
+TRIAL_TARIFFS = (
+    "<b>Тарифы</b>\n\nТестовый режим · без списаний.\n\nВыберите срок подписки."
+)
+SLOT = "<b>Дополнительное устройство</b>\n\nЛимит увеличится на <b>1</b> до конца подписки.\n\nПодтвердите добавление. Дата окончания останется прежней."
+TRIAL_BUTTON = "Добавить без списания"
+INVOICE = "Открыть счёт"
+NEWER = "‹ Новее"
+OLDER = "Ранее ›"
+NEXT = "Далее ›"
+PREV = "‹ Ранее"
+LIMIT = "Увеличить лимит"
+ADD = "Добавить устройство"
+UNLINK = "Отвязать"
+CONFIRM_UNLINK = "Да, отвязать"
+UNKNOWN = "нет данных"
+ADMIN_LABELS = (
+    "Статистика",
+    "Пользователи",
+    "Платежи",
+    "Тарифы",
+    "Сквады",
+    "Устройства",
+    "Рассылка",
+    "Журнал",
+    "Настройки",
+    "Техрежим",
+    "‹ Личный кабинет",
+)
 
 
 def date(dt):
     return dt.astimezone(MSK).strftime("%d.%m.%Y %H:%M МСК")
 
 
-def data_size(value):
-    return f"{value / 2**30:.1f} ГБ".replace(".", ",")
+def long_date(dt):
+    d = dt.astimezone(MSK)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
 
 
-def device(row):
-    return escape(
-        " · ".join(
-            str(row.get(k) or "")[:45]
-            for k in ("deviceModel", "platform", "osVersion")
-            if row.get(k)
-        )
-        or "Без названия"
+def quantity(n, forms):
+    i = (
+        2
+        if 11 <= n % 100 <= 14
+        else 0
+        if n % 10 == 1
+        else 1
+        if n % 10 in (2, 3, 4)
+        else 2
     )
+    return f"{n} {forms[i]}"
+
+
+def remaining(seconds):
+    if seconds < 60:
+        return "Осталось меньше минуты"
+    if seconds >= 86400:
+        n, forms = seconds // 86400, ("день", "дня", "дней")
+    elif seconds >= 3600:
+        n, forms = seconds // 3600, ("час", "часа", "часов")
+    else:
+        n, forms = seconds // 60, ("минута", "минуты", "минут")
+    verb = "Осталось"
+    if n % 10 == 1 and n % 100 != 11:
+        verb = "Осталась" if seconds < 3600 else "Остался"
+    return f"{verb} <b>{quantity(n, forms)}</b>"
+
+
+def data_size(value):
+    for base, unit in [(2**30, "ГБ"), (2**20, "МБ"), (2**10, "КБ")]:
+        if value >= base:
+            return f"{value / base:.1f} {unit}".replace(".", ",")
+    return f"{value} Б"
+
+
+def active(sub, now=None):
+    return bool(
+        sub.get("status") == "ACTIVE"
+        and sub.get("expires_at")
+        and sub["expires_at"] > (now or datetime.now(UTC))
+    )
+
+
+def status(sub, now):
+    if sub["status"] == "EXPIRED" or (
+        sub.get("expires_at") and sub["expires_at"] <= now
+    ):
+        return "🔴 <b>Закончилась</b>"
+    if active(sub, now):
+        if sub["expires_at"] - now <= timedelta(days=3):
+            return "🟡 <b>Скоро закончится</b>"
+        return "🟢 <b>Подписка активна</b>"
+    return {"DISABLED": "Подписка отключена", "LIMITED": "Лимит трафика исчерпан"}.get(
+        sub["status"], "Подписка неактивна"
+    )
+
+
+def home_text(user, trial, minimum=None):
+    now = datetime.now(UTC)
+    lines = [f"<b>{HOME_TITLE}</b>"]
+    if user.get("status"):
+        lines.append(status(user, now))
+        if user.get("expires_at"):
+            prefix = "Действует до" if active(user, now) else "Дата окончания"
+            lines.append(
+                f"{prefix} <b>{long_date(user['expires_at'])}</b>\nЛимит устройств · <b>{user.get('slots') or '∞'}</b>"
+            )
+        lines.append(
+            "Откройте подписку, чтобы получить ссылку для подключения."
+            if active(user, now)
+            else "Откройте подписку, чтобы проверить доступ и срок действия."
+        )
+    else:
+        lines.append("Подписки пока нет.")
+        intro = "VPN для телефона и компьютера. Здесь вы получите ссылку и сможете управлять устройствами."
+        if minimum and not trial:
+            intro += f"\nСтоимость от <b>{minimum} ⭐</b>."
+        lines.extend([intro, "Выберите тариф, чтобы начать."])
+    if trial:
+        lines.append(TRIAL)
+    return "\n\n".join(lines)
 
 
 def subscription(sub, count, now=None):
+    now = now or datetime.now(UTC)
     until = sub["expires_at"]
-    left = max(0, int((until - (now or datetime.now(UTC))).total_seconds()))
-    status = (
-        {
-            "ACTIVE": "🟢 Активна",
-            "DISABLED": "Отключена",
-            "LIMITED": "Лимит исчерпан",
-            "EXPIRED": "Истекла",
-        }.get(sub["status"], "Неактивна")
-        if left
-        else "Истекла"
+    valid = active(sub, now)
+    data = [
+        ("Действует до " if valid else "Дата окончания · ")
+        + f"<b>{long_date(until)}</b>"
+    ]
+    if valid:
+        data.append(remaining(int((until - now).total_seconds())))
+    data.append(
+        "Трафик пока не использован"
+        if not sub["traffic"]
+        else f"Использовано <b>{data_size(sub['traffic'])}</b>"
     )
-    body = (
-        f"<b>1VPN · Моя подписка</b>\n\n{status}\nДо {date(until)}\n"
-        f"Осталось {left // 86400} дн. {left // 3600 % 24} ч. {left // 60 % 60} мин.\n"
-        f"Зарегистрировано устройств: {count} из {sub['devices'] or '∞'}\n"
-        f"Использовано: {data_size(sub['traffic'])}"
+    data.append(
+        f"Устройства · <b>{count} из {sub['devices'] or '∞'}</b>"
+        if isinstance(count, int)
+        else "Устройства · данные недоступны"
     )
-    if left and sub["status"] == "ACTIVE" and sub.get("url"):
-        body += "\n\nСсылка для импорта\n<code>" + escape(sub["url"]) + "</code>"
-    return body
+    blocks = ["<b>Моя подписка</b>", status(sub, now), "\n".join(data)]
+    url = sub.get("url") or ""
+    if valid and link(url):
+        blocks.extend(
+            [
+                f"<blockquote expandable>Ссылка для подключения\nНе передавайте её другим.\n\n<code>{escape(url)}</code></blockquote>",
+                "Скопируйте ссылку для Happ или откройте инструкцию.",
+            ]
+        )
+    elif valid:
+        blocks.append("Ссылка недоступна. Обновите данные позже.")
+    else:
+        blocks.append("Проверьте доступные тарифы или откройте помощь.")
+    return "\n\n".join(blocks)
+
+
+def device_name(row):
+    return (
+        " ".join(
+            str(row.get("deviceModel") or row.get("platform") or "Устройство").split()
+        )[:40]
+        or "Устройство"
+    )
+
+
+def device_label(devices, index):
+    name = device_name(devices[index])
+    if sum(device_name(d) == name for d in devices) > 1:
+        return f"{name} · {token(devices[index]['hwid'])[:4].upper()}"
+    return name
+
+
+def device(row, label=None):
+    parts = [label or device_name(row)]
+    if row.get("deviceModel") and row.get("platform"):
+        parts.append(str(row["platform"])[:25])
+    if row.get("osVersion"):
+        parts.append(str(row["osVersion"])[:20])
+    return escape(" · ".join(parts))
+
+
+def device_list(devices, start, limit, can_buy):
+    n = len(devices)
+    full = bool(limit and n >= limit)
+    size = min(limit or 0, 10)
+    filled = min(size, (size * n + limit - 1) // limit if limit else 0)
+    if limit and not full:
+        filled = min(filled, size - 1)
+    bar = "▰" * filled + "▱" * (size - filled)
+    heading = (
+        "Лимит исчерпан"
+        if full
+        else "Устройства зарегистрированы"
+        if n
+        else "Устройств пока нет"
+    )
+    items = "\n".join(
+        device(d, device_label(devices, i))
+        for i, d in enumerate(devices[start : start + 8], start)
+    )
+    if full:
+        hint = (
+            "Увеличьте лимит или отвяжите старое устройство."
+            if can_buy
+            else "Отвяжите старое устройство, чтобы освободить место."
+        )
+    else:
+        hint = "Для подключения импортируйте ссылку из подписки на новом устройстве."
+    return "\n\n".join(
+        filter(
+            None,
+            [
+                "<b>Устройства</b>",
+                heading,
+                f"{bar} <b>{n} из {limit or '∞'}</b>".strip(),
+                items,
+                hint,
+            ],
+        )
+    )
+
+
+def unlink_text(row, label=None):
+    return f"<b>Отвязка устройства</b>\n\n{device(row, label)}\n\nОсвободится одно место. Подтвердите отвязку или вернитесь назад."
 
 
 def order(row):
     def amount(value):
-        return f"{value / 100:.2f} ₽" if row["currency"] == "RUB" else f"{value} ⭐"
+        return (
+            f"{value / 100:.2f} ₽".replace(".", ",")
+            if row["currency"] == "RUB"
+            else f"{value} ⭐"
+        )
 
-    status = {
+    state = {
         "pending": "Ожидает оплаты",
         "paid": "Оплачено",
         "canceled": "Отменён",
         "refunded": "Возврат",
     }[row["status"]]
-    if row.get("demo"):
-        status = "Тест без списания"
-    if row["status"] == "paid":
-        status += " · " + ("Выдано" if row["delivery"] == "done" else "В обработке")
-    refund = f"\nВозвращено {amount(row['refunded'])}" if row["refunded"] else ""
+    if row["status"] == "paid" and row["delivery"] != "done":
+        state = "В обработке"
+    price = "Без списания" if row.get("demo") else amount(row["amount"])
+    if row.get("demo") and row["delivery"] == "done":
+        state = "Выдано"
+    if row["refunded"]:
+        state += f" · Возврат {amount(row['refunded'])}"
     return (
-        f"{date(row['created_at'])} · {PERIODS[row['months']]}\n"
-        f"{amount(row['amount'])} · {status}{refund}\n<code>{escape(row['id'])}</code>"
+        f"{long_date(row['created_at'])} · {PERIODS[row['months']]} · {price} · <b>{state}</b>\n"
+        f"<blockquote expandable>Номер для поддержки\n<code>{escape(row['id'])}</code></blockquote>"
     )
+
+
+def history(rows):
+    return "<b>История покупок</b>\n\n" + (
+        "\n\n".join(map(order, rows))
+        or "Покупок пока нет.\n\nВыберите тариф в личном кабинете."
+    )
+
+
+def guide(key, has_link):
+    platform = PLATFORMS[key]
+    action = (
+        "Нажмите «Скопировать для импорта»."
+        if has_link
+        else "Откройте активную подписку и скопируйте ссылку."
+    )
+    return (
+        f"<b>Инструкция для {platform}</b>\n\nПодключение через Happ\n\n"
+        f"1. {action}\n2. Откройте Happ и добавьте подписку из буфера обмена через «+».\n"
+        "3. Выберите «Германия · TLS» и включите VPN.\n\n"
+        "<blockquote>Если подписка уже есть, обновите её вместо повторного добавления.</blockquote>"
+    )
+
+
+def maintenance(notice):
+    return f"<b>Технические работы</b>\n\nСервис временно недоступен.\n\n<blockquote expandable>{escape(notice)}</blockquote>\n\nОбновите данные позже."
+
+
+def failure(reason):
+    return f"<b>Действие не выполнено</b>\n\n{escape(str(reason))}\n\nВернитесь в меню и проверьте данные перед повтором."
+
+
+def dashboard(rows):
+    v = {r["Показатель"]: r["Значение"] for r in rows}
+    return (
+        "<b>Администрирование</b>\n\nСегодня · МСК\n\n"
+        f"Активных подписок · <b>{v['Активны сейчас']}</b>\nНовых пользователей · <b>{v['Новые за период']}</b>\n"
+        f"Выручка · <b>{v['Выручка, XTR']:.0f} ⭐</b> · <b>{v['Выручка, RUB']:.2f} ₽</b>\n\nВыберите раздел."
+    )
+
+
+def issued(order, target, simulated, url):
+    title = "Подписка продлена" if order["renewal"] else "Подписка активирована"
+    state = (
+        "Тестовый режим · списаний нет"
+        if order.get("demo")
+        else "Оплата прошла"
+        if order["currency"] != "MANUAL"
+        else "Доступ выдан"
+    )
+    hint = (
+        "Подключение имитируется."
+        if simulated
+        else "Откройте /start → «Подключиться», чтобы получить ссылку."
+    )
+    if not simulated and link(url):
+        hint = f'<a href="{escape(url)}">Подключиться</a>'
+    return f"<b>{title}</b>\n\n{state}\n\nДействует до <b>{long_date(target)}</b>\nЛимит устройств · <b>{order['devices']}</b>\n\n{hint}"
+
+
+def limit_issued(order):
+    return f"<b>Лимит увеличен</b>\n\nУстройств · <b>{order['devices']}</b>\nСрок подписки не изменился.\n\nДобавьте устройство по ссылке из подписки."
+
+
+REMINDER_ACTIVE = "<b>Срок подписки</b>\n\n"
+REMINDER_END = "<b>Подписка закончилась</b>\n\n🔴 Срок истёк"
+REMINDER_DAY = "🟡 Осталось не больше суток"
+REMINDER_THREE = "🟡 Осталось не больше трёх дней"
+REMINDER_WEEK = "🟢 Осталось не больше недели"
+REMINDER_HINT = "Откройте /start и выберите тариф для продления."
+MAINTENANCE_END = "<b>Технические работы завершены</b>\n\nСервис доступен.\n\nОткройте /start для подключения."
+OFFER_CHANGED = "<b>Условия обновились</b>\n\nОзнакомьтесь с новой офертой в /start."
+
+
+# Compatibility for callers of the previous presentation module.
+def home(uid, user, cfg, admin, trial, minimum=None):
+    from .keyboards import home_rows
+
+    return home_text(user, trial, minimum), home_rows(user, admin)
+
+
+def keyboard(rows):
+    from .keyboards import keyboard as build
+
+    return build(rows)
+
+
+BLOCK = "Заблокировать"
+MORE = "Подробнее"
+
+PAUSED = "Покупки приостановлены. Проверьте доступ позже."
+DISABLED_PAY = "Платежи отключены. Вернитесь в меню."
+NOT_PENDING = "Счёт уже закрыт. Проверьте историю."
+NO_PRICE = "Цена дополнительного устройства пока не задана. Попробуйте позже."
+STALE = "Счёт устарел. Обновите историю покупок."
+RELOAD = "Откройте список тарифов ещё раз."
+REMOVED = "Устройство уже отвязано. Обновите список."
+UNLIMITED = "без ограничений"
+
+
+def invoice(order):
+    use = data_size(order["traffic"]) if order["traffic"] else UNLIMITED
+    return f"Лимит устройств · {order['devices']}. Трафик · {use}. Разовый платёж."
+
+
+def tariff_label(item, limit, trial):
+    limit_text = quantity(limit, ("устройство", "устройства", "устройств"))
+    text = f"{PERIODS[item['id']]} · {limit_text}"
+    if item["traffic"]:
+        text += f" · {data_size(item['traffic'])}"
+    if not trial:
+        text += f" · {item['stars']} ⭐"
+    return text
+
+
+def version_text(version):
+    return f"{OFFER}\n\n<blockquote>Версия <code>{escape(version)}</code></blockquote>"
+
+
+def mismatch(uid):
+    return f"<b>Проверка платежа</b>\n\nДанные не совпали с заказом.\n\nСверьте платёж Stars пользователя <code>{uid}</code>."
+
+
+AUDIENCES = {
+    "all": "Все пользователи",
+    "active": "Активная подписка",
+    "expired": "Истёкшая подписка",
+    "none": "Без покупок",
+}
+CAMPAIGN_LABELS = {
+    "queued": "Ожидают",
+    "sending": "Отправляются или результат неизвестен",
+    "blocked": "Заблокировали бота",
+    "failed": "Ошибки",
+    "sent": "Доставлено",
+    "draft": "Черновик",
+    "running": "Идёт отправка",
+    "done": "Завершена",
+    "canceled": "Отменено",
+}
+
+SETTING_HINTS = {
+    "notice": "Введите текст уведомления о техработах до 1 000 символов.",
+    "devices": "Введите лимит для новых заказов от 1 до 1 000 или 0 для лимита из тарифа.",
+    "slot_stars": "Введите цену места в Stars или 0, чтобы отключить покупку.",
+    "offer_version": "Введите новую версию оферты до 32 символов. Пользователи получат уведомление.",
+}
+SET_LINK = "Отправьте HTTPS-ссылку."
+
+
+def prompt(text):
+    return f"<b>Ввод данных</b>\n\n{text}\n\n<blockquote>Ответьте в течение 5 минут. Для отмены отправьте /admin.</blockquote>"
+
+
+def timestamp(value):
+    return value.astimezone(MSK).strftime("%d.%m.%Y %H:%M") if value else "—"
+
+
+def user_card(u):
+    state = "Доступ ограничен" if u["blocked"] else "Доступ разрешён"
+    return (
+        f"<b>Пользователь</b>\n\n{state}\n\n"
+        f"Telegram · <code>{u['id']}</code> {escape(u['username'] or '')}\n"
+        f"Подписка · <b>{escape(u['status'] or 'Нет подписки')}</b> · {timestamp(u['expires_at'])}\n"
+        f"Лимит · <b>{u['actual'] or '—'}</b> · индивидуальный {u['devices'] or '—'}\n"
+        f"Трафик · {data_size(u['traffic'] or 0)}\n\n"
+        f"<blockquote expandable>Регистрация · {timestamp(u['created_at'])} МСК\n"
+        f"Remnawave · <code>{escape(u['remote'] or '—')}</code>\nСквад · <code>{escape(u['squad'] or '—')}</code>\n"
+        f"Обновлено · {timestamp(u['synced_at'])} МСК</blockquote>\n\nВыберите действие."
+    )
+
+
+def report_text(rows):
+    lines = []
+    for row in rows:
+        line = f"{escape(row['Показатель'])} · <b>{escape(str(row['Значение']))}</b>"
+        if sum(map(len, lines)) + len(line) > 3600:
+            lines.append("Остальные данные доступны в CSV.")
+            break
+        lines.append(line)
+    return (
+        "<b>Статистика</b>\n\n"
+        + "\n".join(lines[:4])
+        + "\n\n<blockquote expandable>"
+        + "\n".join(lines[4:])
+        + "</blockquote>\n\nВыберите период или скачайте отчёт."
+    )
+
+
+def payment_list(spec, rows):
+    lines = ["<b>Платежи</b>", f"Фильтр · <code>{escape(spec)}</code> · МСК"]
+    for row in rows:
+        payment = escape(str(row["payment"] or "—"))
+        lines.append(
+            f"{timestamp(row['created_at'])} · {PERIODS.get(row['months'], 'Подписка')} · <b>{row['amount']} {row['currency']}</b>\n"
+            f"{row['status']} · {row['delivery']} · возврат {row['refunded']}\n"
+            f"<blockquote expandable>Пользователь <code>{row['uid']}</code>\nЗаказ <code>{escape(row['id'])}</code>\nПлатёж <code>{payment}</code></blockquote>"
+        )
+    return "\n\n".join(
+        lines
+        + [
+            "Выберите фильтр или скачайте CSV."
+            if rows
+            else "Заказов нет. Измените фильтр."
+        ]
+    )
+
+
+def tariff_list(rows):
+    lines = ["<b>Тарифы</b>"]
+    for row in rows:
+        state = "Включён" if row["enabled"] else "Выключен"
+        lines.append(
+            f"<b>{PERIODS[row['id']]}</b> · {state}\n{row['price'] / 100:.2f} ₽ · {row['stars']} ⭐ · {row['devices']} устр. · {data_size(row['traffic']) if row['traffic'] else '∞'}"
+        )
+    return "\n\n".join(lines + ["Выберите срок для изменения."])
+
+
+def config_text(section, cfg):
+    if section == "maintenance":
+        state = "Включён" if cfg["maintenance"] == "1" else "Выключен"
+        sales = "Приостановлены" if cfg["paused"] == "1" else "Без паузы"
+        return f"<b>Техрежим</b>\n\n{state}\n\nПокупки · {sales}\n<blockquote expandable>{escape(cfg['notice'])}</blockquote>\n\nПри смене режима пользователи получат уведомление."
+    if section == "devices":
+        limit = cfg["devices"] if cfg["devices"] != "0" else "по тарифу"
+        return f"<b>Устройства</b>\n\nЛимит для новых заказов · <b>{limit}</b>\n\nИндивидуальный лимит имеет приоритет.\n\nВыберите настройку."
+    lines = [
+        label + " · <code>" + escape(cfg[key][:150] or "—") + "</code>"
+        for key, label in LABELS.items()
+    ]
+    return (
+        "<b>Настройки</b>\n\n<blockquote expandable>"
+        + "\n".join(lines)
+        + "</blockquote>\n\nПосле изменения условий обновите версию оферты."
+    )
+
+
+def confirm_text(text):
+    return f"<b>Подтверждение</b>\n\n{text}\n\nПроверьте данные перед подтверждением."
+
+
+def squad_card(q, usage):
+    return (
+        f"<b>Сквад</b>\n\n{escape(q['name'][:120])} · приоритет {q['priority']}\n"
+        f"<code>{escape(q['id'])}</code>\n{usage}\n\n"
+        + (
+            "Выберите действие."
+            if q["present"]
+            else "Сквад не найден. Обновите список."
+        )
+    )
+
+
+def log_text(rows):
+    lines = [
+        f"{timestamp(r['created_at'])} · <code>{r['uid']}</code> · {escape(r['action'][:140])}"
+        for r in rows
+    ]
+    return "<b>Журнал действий</b>\n\nВремя по Москве\n\n" + (
+        "\n".join(lines) or "Записей пока нет."
+    )
+
+
+def grant_question(target, value):
+    return f"Выдать подписку на <b>{PERIODS[int(value)]}</b> пользователю <code>{target}</code>?"
+
+
+def block_question(target):
+    return f"Заблокировать пользователя <code>{target}</code>?"
+
+
+SQUADS = "<b>Сквады</b>\n\nГруппы отсортированы по приоритету.\n\nВыберите группу для настройки."
+FIND_TEXT = "<b>Поиск</b>\n\nНайдено несколько пользователей. Выберите Telegram ID."
+NOTE_SENT = "<b>Уведомление</b>\n\nСообщение в очереди на отправку."
+BAD_FORMAT = "<b>Ошибка ввода</b>\n\nПроверьте формат данных и повторите действие."
+CONFIRM = "Подтвердить"
+USER_ACTIONS = (
+    "Синхронизировать",
+    "История покупок",
+    "Выдать подписку",
+    "Изменить срок",
+    "Лимит устройств",
+    "Перенести",
+    "Уведомить",
+    "Разблокировать",
+)
+PERIOD_LABELS = ("Сегодня", "7 дней", "30 дней", "Всё время")
+CHOOSE_PERIOD = "Выбрать период"
+CSV = "Скачать CSV"
+SEARCH = "Поиск"
+CONFIGURE = "Настроить"
+EXCLUDE = "Исключить"
+ENABLE = "Включить"
+REFRESH_SQUADS = "Обновить из Remnawave"
+
+
+def tariff_buttons(row):
+    term = PERIODS[row["id"]]
+    return f"{term} · Изменить", f"{term} · " + ("Выкл." if row["enabled"] else "Вкл.")
+
+
+def cfg_labels(section, cfg):
+    if section == "devices":
+        return [
+            "Изменить лимит",
+            f"Доп. место · {cfg['slot_stars']} ⭐",
+            "Найти пользователя",
+        ]
+    return [
+        "Завершить техработы" if cfg["maintenance"] == "1" else "Начать техработы",
+        "Возобновить покупки" if cfg["paused"] == "1" else "Приостановить покупки",
+        "Текст уведомления",
+    ]
+
+
+def squad_label(q):
+    return f"{q['name'][:40]} · {q['used']}/{q['capacity']}" + (
+        "" if q["enabled"] and q["present"] else " · выкл."
+    )
+
+
+CAMPAIGN_MENU = "<b>Рассылка</b>\n\nВыберите аудиторию или откройте недавнюю рассылку."
+CAMPAIGN_NEW = "<b>Новая рассылка</b>\n\nОтветьте текстом, фото или видео. Можно использовать форматирование Telegram."
+CAMPAIGN_BUTTONS = "<b>Кнопки рассылки</b>\n\nОтправьте до восьми строк в формате <code>Название | https://example.org</code>."
+CAMPAIGN_EDIT = "Изменить кнопки"
+CAMPAIGN_SEND = "Подтвердить отправку"
+CANCEL = "Отменить"
+STOP = "Остановить"
+SQUAD = "Сквад"
+
+
+def audience_preview(name):
+    return f"<b>Предпросмотр</b>\n\nАудитория · {escape(name)}\n\nПроверьте сообщение выше и подтвердите отправку."
+
+
+def campaign_state(name):
+    return f"<b>Рассылка</b>\n\n{escape(name)}"
+
+
+INVALID_SETTING = "Некорректное значение настройки."
+
+USED_VERSION = "Эта версия уже использовалась. Выберите новую."
+
+USER_MISSING = "Пользователь не найден."
+
+RETRY = "Повторите действие."
+
+FILTER_EXPIRED = "Фильтр устарел. Повторите поиск."
+
+CSV_TOO_LARGE = "Более 50 000 заказов. Уточните фильтр для CSV."
+
+NO_SQUAD = "Сквад не найден."
+
+SET_PRICES = "Сначала укажите цены."
+
+CHECK_SQUAD = "Проверьте наличие сквада и вместимость."
+
+CONFIRM_EXPIRED = "Подтверждение истекло или уже использовано."
+
+OPEN_ADMIN = "Откройте /admin заново."
+
+MEDIA_ONLY = "Поддерживаются только текст, фото и видео."
+
+BUTTON_FORMAT = (
+    "Проверьте название и HTTPS-ссылку каждой кнопки. Ответьте на запрос ещё раз."
+)
+
+DRAFT_CLOSED = "Черновик закрыт."
+
+BROADCAST_MISSING = "Рассылка не найдена."
+
+BUTTONS_CHANGED = "Кнопки изменились. Подтвердите новый предпросмотр."
+
+REOPEN_CAMPAIGN = "Откройте раздел рассылок заново."

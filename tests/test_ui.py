@@ -19,7 +19,7 @@ def test_subscription_and_version_binding():
         2,
         now,
     )
-    assert "2 из 5" in body and "1 дн. 1 ч." in body
+    assert "2 из 5" in body and "1 день" in body and "1 ч." not in body
     assert "1,0 ГБ" in body and "&amp;b=2" in body
     assert t.accept_key("1") != t.accept_key("2")
     assert len(t.accept_key("🔒" * 32).encode()) <= 64

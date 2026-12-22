@@ -2,13 +2,15 @@ import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
-from aiogram.types import Update
+
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-from fastapi import FastAPI, Request, HTTPException
-from .config import bot, redis, env, admins, validate, demo
-from .db import engine, tx, run, one, Problem
-from .ui import dp
+from aiogram.types import Update
+from fastapi import FastAPI, HTTPException, Request
+
+from .config import admins, bot, demo, env, redis, validate
+from .db import Problem, engine, one, run, tx
 from .payments import hook
+from .ui import acknowledge, dp
 from .web import router
 
 
@@ -69,6 +71,9 @@ async def telegram(request: Request):
 
 async def process_update(update: Update, webhook_reply=False):
     started = time.monotonic()
+    if update.callback_query:
+        # Acknowledge even a duplicate or rate-limited tap before database work.
+        await acknowledge(update.callback_query)
     msg = update.message
     critical = (
         update.pre_checkout_query
@@ -94,7 +99,12 @@ async def process_update(update: Update, webhook_reply=False):
         )
         if fresh:
             try:
-                answer = await dp.feed_update(bot, update, webhook_reply=webhook_reply)
+                answer = await dp.feed_update(
+                    bot,
+                    update,
+                    webhook_reply=webhook_reply,
+                    acknowledged=bool(update.callback_query),
+                )
                 if msg and (msg.text or "").startswith("/start"):
                     logging.getLogger("uvicorn.error").info(
                         "Start processed in %.0f ms",
