@@ -41,13 +41,29 @@ for i, (scene, title) in enumerate(SCENES.items()):
         art.paste(art.crop((0, 0, 1600 - offset, 900)), (offset, 0))
         art.paste(art.crop((0, 0, 1, 900)).resize((offset, 900)), (0, 0))
     d = ImageDraw.Draw(art)
+    # Reproduce the two shapes of the avatar on the dark background.
+    d.polygon(
+        [
+            (100, 82),
+            (124, 66),
+            (143, 66),
+            (125, 124),
+            (106, 124),
+            (115, 95),
+            (103, 101),
+        ],
+        fill="white",
+    )
+    d.polygon([(149, 80), (168, 80), (154, 124), (135, 124)], fill="#A5F3D0")
     d.text(
-        (100, 66),
-        "1VPN",
+        (177, 82),
+        "VPN",
         font=ImageFont.truetype(FONT, 42),
         fill="#ffffff",
         anchor="lt",
     )
+    d.rounded_rectangle((101, 275, 219, 284), radius=4, fill="#3259E8")
+    d.rounded_rectangle((223, 275, 263, 284), radius=4, fill="#A5F3D0")
     for line, word in enumerate(title.split()):
         size = 128
         while d.textlength(word, font=ImageFont.truetype(FONT, size)) > 635:
@@ -56,7 +72,7 @@ for i, (scene, title) in enumerate(SCENES.items()):
             (96, 432 + line * 44),
             word,
             font=ImageFont.truetype(FONT, size),
-            fill=["#5adfff", "white"][line],
+            fill="white",
             anchor=["lb", "lt"][line],
         )
     art.save(ROOT / f"{i + 1:02}_{scene}.jpg", quality=94, subsampling=0, optimize=True)
