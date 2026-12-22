@@ -26,7 +26,7 @@ async def register(uid, username):
 
 async def accept(uid, version, channel="bot"):
     async with tx() as s:
-        cfg = await settings(s)
+        cfg = await settings(s, uid)
         if not cfg["offer_url"] or not version or version != cfg["offer_version"]:
             raise Problem("Условия обновились. Откройте /start.")
         await run(
@@ -207,7 +207,7 @@ async def checkout(
     manual = currency == "MANUAL"
     async with tx() as s:
         user = await lock_user(s, uid)
-        cfg = await settings(s)
+        cfg = await settings(s, uid)
         if user["blocked"]:
             raise Problem("Доступ ограничен.")
         if not manual:

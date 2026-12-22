@@ -203,3 +203,32 @@ def test_calendar_boundaries():
     assert core.extend(datetime(2023, 8, 31, tzinfo=UTC), 6) == datetime(
         2024, 2, 29, tzinfo=UTC
     )
+
+
+async def test_public_telegram_demo(pool, monkeypatch):
+    from app import ui, templates as t
+
+    monkeypatch.setenv("BILLING_MODE", "demo")
+    monkeypatch.setenv("ADMIN_ONLY", "1")
+    monkeypatch.setattr(rw, "devices", AsyncMock(return_value=[]))
+    body, rows = await ui.page(12, "home", None)
+    assert t.OPEN_TERMS in body and "администратору" not in body
+    assert rows[0][1] == t.accept_key("trial-open-1")
+    with pytest.raises(Problem):
+        await core.trial(12)
+    for action in (rows[0][1], "home", "sub"):
+        body, rows = await ui.page(12, action, None)
+        assert rows[0][1] == "free"
+        assert not {"buy", "slot", "a:menu"}.intersection(dict(rows).values())
+    for action in ("buy", "slot", "trial:1"):
+        assert (await ui.page(12, action, None))[0] == t.NO_SALES
+    assert (await ui.page(12, "free", None))[1][0][1] == "activate"
+    _, rows = await ui.page(12, "activate", None)
+    assert pool[12]["hwidDeviceLimit"] == 1
+    assert "buy" not in dict(rows).values()
+    with pytest.raises(Problem):
+        await ui.page(12, "activate", None)
+    async with tx() as s:
+        assert not await one(s, "select 1 from payments")
+        await run(s, "update users set blocked=true where id=12")
+    assert (await ui.page(12, "home", None))[0] == t.BLOCKED

@@ -45,7 +45,7 @@ async def test_trial_and_device(pg, monkeypatch):
         )
     for uid in (123, 456):
         await core.register(uid, None)
-        await core.accept(uid, "trial-1")
+        await core.accept(uid, "trial-1" if uid == 123 else "trial-open-1")
     with pytest.raises(Problem):
         await core.checkout(456, 1, "DEMO", "a")
     with pytest.raises(Problem):

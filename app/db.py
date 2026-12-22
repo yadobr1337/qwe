@@ -26,7 +26,7 @@ async def many(s, sql, **params):
     return [dict(row) for row in (await run(s, sql, **params)).mappings()]
 
 
-async def settings(s):
+async def settings(s, uid=None):
     defaults = {
         k: env(k.upper())
         for k in "support offer_url offer_version ios android windows macos linux androidtv privacy_url channel_url site_url".split()
@@ -45,7 +45,12 @@ async def settings(s):
     )
     defaults.setdefault("slot_stars", "0")
     if demo():
-        defaults.update(offer_version="trial-1", offer_url="terms")
+        defaults.update(
+            offer_version="trial-open-1"
+            if uid is not None and uid not in admins
+            else "trial-1",
+            offer_url="terms",
+        )
     return defaults
 
 

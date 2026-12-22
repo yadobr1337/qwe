@@ -103,8 +103,18 @@ async def cabinet(uid, action, allow_slot=False):
 
 
 async def page(uid, action, msg):
+    result = await _page(uid, action, msg)
+    if not result or not demo() or uid in admins:
+        return result
+    body, rows = result
+    rows = [row for row in rows if row[1] not in ("buy", "slot")]
+    rows.sort(key=lambda row: row[1] != "free")
+    return body, rows
+
+
+async def _page(uid, action, msg):
     async with tx() as s:
-        cfg = await settings(s)
+        cfg = await settings(s, uid)
         version = cfg["offer_version"]
         user = await one(
             s,
@@ -145,8 +155,8 @@ async def page(uid, action, msg):
         return t.BLOCKED, [kb.HELP]
     if cfg["maintenance"] == "1" and uid not in admins:
         return t.maintenance(cfg["notice"]), [(t.REFRESH, "home"), kb.HELP]
-    if demo() and uid not in admins:
-        return t.CLOSED, []
+    public_test = demo() and uid not in admins
+    hint = (t.TRIAL_HINT if eligible else t.NO_TRIAL) if public_test else None
     if not version or (not demo() and not t.link(cfg["offer_url"])):
         return t.NO_OFFER, [*privacy, kb.HELP]
     if action == t.accept_key(version):
@@ -154,7 +164,11 @@ async def page(uid, action, msg):
     elif not user["accepted"]:
         accept = (t.ACCEPT, t.accept_key(version))
         if demo():
-            return t.WELCOME + t.TRIAL_TERMS, [accept, kb.HELP, *privacy]
+            return t.WELCOME + (t.OPEN_TERMS if public_test else t.TRIAL_TERMS), [
+                accept,
+                kb.HELP,
+                *privacy,
+            ]
         return t.WELCOME + t.version_text(version), [
             (t.OFFER_LINK, cfg["offer_url"]),
             accept,
@@ -164,7 +178,7 @@ async def page(uid, action, msg):
     op, _, arg = action.partition(":")
     if op == "account":
         return t.home_text(
-            user, demo(), minimum
+            user, demo(), minimum, hint
         ) + f"\n\nTelegram ID · <code>{uid}</code>", [
             kb.SUB,
             kb.HISTORY,
@@ -200,9 +214,13 @@ async def page(uid, action, msg):
             and cfg["maintenance"] != "1"
             and (demo() or 0 < int(cfg["slot_stars"]) <= 10000)
         )
-        body, rows = await cabinet(uid, action, allow and not user["trial"])
+        body, rows = await cabinet(
+            uid, action, allow and not public_test and not user["trial"]
+        )
         if eligible and body == t.NO_SUB:
             rows.insert(0, (t.trial_label(int(cfg["trial_hours"])), "free"))
+        if public_test and body == t.NO_SUB:
+            body = t.EMPTY_SUB + hint
         return body, rows
     if op == "guide":
         if arg in t.PLATFORMS:
@@ -217,6 +235,8 @@ async def page(uid, action, msg):
     if op == "history" and arg.isdecimal() and len(arg) < 7:
         return await history(uid, int(arg))
     if op in ("buy", "calc", "order", "resume", "slot", "trial"):
+        if public_test:
+            return t.NO_SALES, [kb.HELP, kb.BACK]
         if cfg["paused"] == "1" or cfg["maintenance"] == "1":
             raise Problem(t.PAUSED)
         if not demo() and op in ("calc", "slot"):
@@ -279,7 +299,7 @@ async def page(uid, action, msg):
         raise Problem(t.STALE)
     if op not in ("accept", "home"):
         raise Problem(t.STALE)
-    return t.home_text(user, demo(), minimum).replace(
+    return t.home_text(user, demo(), minimum, hint).replace(
         "Личный кабинет", "Добро пожаловать в 1VPN", 1
     ), kb.menu(user, cfg, uid in admins, eligible)
 
@@ -426,7 +446,7 @@ async def handle(
         rows.append(kb.BACK)
     keyboard = kb.keyboard(rows)
     home = body.startswith("<b>Добро пожаловать в 1VPN</b>") and not body.startswith(
-        (t.WELCOME + t.TRIAL_TERMS, t.WELCOME + t.OFFER)
+        (t.WELCOME + t.TRIAL_TERMS, t.WELCOME + t.OPEN_TERMS, t.WELCOME + t.OFFER)
     )
     if (
         webhook_reply
