@@ -41,3 +41,5 @@ Happ iPhone видит профиль, но сообщает timeout. До по�
 
 22.12.2026. На VPS обновлены баннеры в poll и worker. Прежняя графика в /root/onevpn-before-blue/assets.tgz, образы before-blue. HOME_BANNER_FILE_ID пуст. Ключи кеша включают хеш файла. Старые сообщения не меняются до перехода.
 Временный ключ onevpn-blue отозван, повторный вход отклонён. Все контейнеры healthy.
+
+22.12.2026. Aeza limited-green, Нидерланды, /opt/remnanode, remnawave/node:2.8.0 с автозапуском. Управление 2222 только с IPv4 панели, 443 TCP напрямую. В Default-Squad сохранены DE-WS и DE-REALITY, добавлен NL-REALITY с отдельными ключами, цель sub.the1vpn.ru:443. Для Happ обновить существующую подписку. Проверялось с сервера панели, не с iPhone.
