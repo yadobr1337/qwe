@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, ForceReply
 
 from . import keyboards as kb
 from . import templates as t
-from .config import admins, bot, redis
+from .config import admins, bot, redis, env
 from .db import Problem, many, one, run, tx
 from .navigation import show
 from .templates import AUDIENCES
@@ -48,6 +48,7 @@ async def start(s, uid, bid):
         from users u left join subscriptions v on v.uid=u.id
         where not u.unreachable and (
             :a='all' or (:a='active' and v.status='ACTIVE' and v.expires_at>now())
+            or (:a='trial' and v.trial and v.status='ACTIVE' and v.expires_at>now() and not u.blocked)
             or (:a='expired' and v.expires_at<=now())
             or (:a='none' and not exists(select 1 from orders o where o.uid=u.id
                 and o.currency!='MANUAL' and o.paid_at is not null))
@@ -109,7 +110,21 @@ async def deliver():
     status = "blocked"
     if not row["unreachable"]:
         try:
-            await send(uid, row["body"], row["kind"], row["media"], row["buttons"])
+            if (
+                row["key"].startswith("issued:")
+                and "Оплата прошла" in row["body"]
+                and env("BOT_BANNERS", "1") == "1"
+            ):
+                from .banners import photo
+
+                try:
+                    await photo(
+                        uid, row["body"], kb.keyboard([kb.SUB, kb.BACK]), "success"
+                    )
+                except TelegramBadRequest:
+                    await send(uid, row["body"], None, None, None)
+            else:
+                await send(uid, row["body"], row["kind"], row["media"], row["buttons"])
             status = "sent"
         except TelegramForbiddenError:
             status = "blocked"
@@ -134,6 +149,8 @@ async def deliver():
 
 
 async def reminders(s):
+    if await one(s, "select 1 from settings where key='reminders' and value='0'"):
+        return
     await run(
         s,
         """insert into notifications(key,uid,body)
@@ -148,7 +165,7 @@ async def reminders(s):
           when expires_at<=now()+interval '3 days' then 3 else 7 end as period
           from subscriptions v join users u on u.id=v.uid
           where not u.unreachable and not u.blocked and status in ('ACTIVE','EXPIRED','LIMITED')
-          and expires_at between now()-interval '24 hours' and now()+interval '7 days') due
+          and (not v.trial or expires_at<=now()+interval '24 hours') and expires_at between now()-interval '24 hours' and now()+interval '7 days') due
         on conflict do nothing""",
         ended=t.REMINDER_END,
         header=t.REMINDER_ACTIVE,

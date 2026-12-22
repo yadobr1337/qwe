@@ -2,6 +2,7 @@ import os
 import pytest
 import pytest_asyncio
 
+os.environ["BOT_BANNERS"] = "0"
 os.environ["BOT_TOKEN"] = "123456:test"
 os.environ["ADMIN_IDS"] = "123"
 os.environ["BILLING_MODE"] = "live"

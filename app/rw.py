@@ -1,9 +1,11 @@
 """Remnawave backend-contract 2.7.2, UUID variant."""
 
 import asyncio
+from datetime import datetime, UTC
+import time
 import httpx
 from .config import env
-from .db import Problem
+from .db import Problem, tx, alert
 
 
 async def request(method, path, body=None):
@@ -22,6 +24,12 @@ async def request(method, path, body=None):
                 return r.json()["response"]
             except (httpx.HTTPError, ValueError, KeyError):
                 if method != "GET" or i == 2:
+                    async with tx() as session:
+                        await alert(
+                            session,
+                            f"panel:{int(time.time() // 3600)}",
+                            "Панель VPN временно недоступна. Проверьте соединение и права.",
+                        )
                     raise Problem(
                         "Панель VPN временно недоступна. Попробуйте позже."
                     ) from None
@@ -51,7 +59,36 @@ async def squads():
     data = await request("GET", "internal-squads")
     if not data or data["total"] != len(data["internalSquads"]):
         raise Problem("Панель вернула неполный список сквадов.")
-    return data["internalSquads"]
+    groups = data["internalSquads"]
+    if not groups:
+        return []
+    # membersCount includes expired accounts. Read the actual memberships instead.
+    occupied = {g["uuid"]: set() for g in groups}
+    seen = set()
+    total = None
+    now = datetime.now(UTC)
+    while total is None or len(seen) < total:
+        page = await request("GET", f"users?start={len(seen)}&size=500")
+        if not page or total is not None and total != page["total"]:
+            raise Problem("Список аккаунтов изменился. Повторите попытку.")
+        total = page["total"]
+        if not page["users"] and len(seen) < total:
+            raise Problem("Панель вернула неполный список аккаунтов.")
+        for row in page["users"]:
+            if row["uuid"] in seen:
+                raise Problem("Повторите обновление списка аккаунтов.")
+            seen.add(row["uuid"])
+            if datetime.fromisoformat(row["expireAt"]) > now:
+                for q in row["activeInternalSquads"]:
+                    if q["uuid"] in occupied:
+                        occupied[q["uuid"]].add(row["uuid"])
+    for g in groups:
+        g["info"]["activeCount"] = len(occupied[g["uuid"]])
+    return groups
+
+
+async def revoke(remote):
+    return await request("POST", f"users/{remote}/actions/revoke", {})
 
 
 async def write(uid, remote, **body):
@@ -71,3 +108,16 @@ async def devices(remote):
 
 async def unlink(remote, hwid):
     await request("POST", "hwid/devices/delete", {"userUuid": remote, "hwid": hwid})
+
+
+async def accessible_nodes(uuid):
+    from uuid import UUID
+
+    data = await request("GET", f"internal-squads/{UUID(uuid)}/accessible-nodes")
+    if not data or data.get("squadUuid") != uuid:
+        return None
+    return [
+        {"name": n["nodeName"], "country": n["countryCode"]}
+        for n in data["accessibleNodes"]
+        if n["activeInbounds"]
+    ]

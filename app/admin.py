@@ -104,7 +104,11 @@ class Panel:
 
     async def show(self, body, buttons=None, back="menu"):
         await show(
-            self.msg, body, kb.admin(list(buttons or []), back), edit=self.callback
+            self.msg,
+            body,
+            kb.admin(list(buttons or []), back),
+            edit=self.callback,
+            plain=True,
         )
 
     async def prompt(self, action):
@@ -197,7 +201,7 @@ class Panel:
             )
         target = int(key)
         if name == "grant":
-            if value not in ("1", "3", "12"):
+            if value not in ("1", "3", "6", "12"):
                 raise Problem(PROMPTS["grant"])
             return await self.confirm(
                 t.grant_question(target, value), f"grant:{target}:{value}"
@@ -418,6 +422,10 @@ async def handle_admin(event: Message | CallbackQuery) -> bool:
         or msg.chat.type != "private"
         or msg.chat.id != event.from_user.id
     ):
+        return explicit
+    from .dashboard import can_manage
+
+    if not await can_manage(event.from_user.id):
         return explicit
     from .campaign import handle_campaign
 

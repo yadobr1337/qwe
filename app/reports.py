@@ -106,7 +106,8 @@ async def squads(s):
     return await many(
         s,
         """select q.*,(select count(distinct o.uid) from orders o
-    where o.squad=q.id and not renewal and status in ('pending','paid')
+    where o.squad=q.id and not renewal and (o.status='paid' or (o.status='pending' and reserve_until>now()))
+    and not exists(select 1 from subscriptions v where v.uid=o.uid and v.squad=q.id and v.expires_at>now())
     and delivery in ('waiting','planned')) as reserved
     from squads q order by priority,name,id""",
     )

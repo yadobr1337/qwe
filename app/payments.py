@@ -62,7 +62,15 @@ def _body(o):
         "value": f"{o['amount'] // 100}.{o['amount'] % 100:02d}",
         "currency": "RUB",
     }
-    description = f"1VPN · подписка на {o['months']} мес."
+    description = (
+        "1VPN · дополнительные устройства"
+        if not o["months"]
+        else (
+            f"1VPN · подписка на {o['period_days']} дн."
+            if o.get("period_days")
+            else f"1VPN · подписка на {o.get('period_months') or o['months']} мес."
+        )
+    )
     origin = env("PUBLIC_URL").rstrip("/")
     _require(origin.startswith("https://"))
     body = {
@@ -91,7 +99,7 @@ def _body(o):
 async def _locked(s, oid):
     return await one(
         s,
-        """select *,created_at>now()-interval '30 minutes' as fresh
+        """select *,created_at>now()-interval '30 minutes' and reserve_until>clock_timestamp() as fresh
                         from orders where id=:oid for update""",
         oid=oid,
     )
@@ -121,7 +129,7 @@ async def _paid(s, o):
         await run(
             s,
             """update orders set status='paid',paid_at=now(),delivery='waiting',
-                    retry_at=now() where id=:oid""",
+                    squad=case when reserve_until<=clock_timestamp() and not renewal then null else squad end,retry_at=now() where id=:oid""",
             oid=o["id"],
         )
         await alert(
@@ -280,6 +288,16 @@ async def _apply(p, pid, oid=None, refund=None):
                 f"Заказ {meta} требует подтверждения списания в ЮKassa.",
             )
         elif status == "pending" and o["status"] == "pending":
+            if not o["fresh"]:
+                await run(
+                    s,
+                    "update orders set status='canceled',delivery='void' where id=:id",
+                    id=meta,
+                )
+                await run(
+                    s, "update payments set confirmation=null where id=:pid", pid=pid
+                )
+                return
             return (
                 url
                 or (
@@ -340,6 +358,47 @@ async def check(order_id):
     return await _apply(p, o["pid"] or _id(p.get("id")), order_id)
 
 
+async def capacity_refund():
+    # Void delivery before posting. Reuse a single refund key even on lost responses.
+    async with tx() as s:
+        o = await one(
+            s,
+            """select o.*,p.id pid from orders o join payments p on p.order_id=o.id
+        where o.refund_requested_at is not null and status='paid' and refunded=0 and retry_at<=now()
+        order by refund_requested_at limit 1 for update of o skip locked""",
+        )
+        if not o:
+            return
+        await run(
+            s,
+            "update orders set retry_at=now()+interval '10 minutes' where id=:id",
+            id=o["id"],
+        )
+    if o["currency"] == "RUB":
+        amount = {
+            "value": f"{o['amount'] // 100}.{o['amount'] % 100:02d}",
+            "currency": "RUB",
+        }
+        result = await _api(
+            "refunds", {"payment_id": o["pid"], "amount": amount}, "capacity-" + o["id"]
+        )
+        _require(
+            result.get("payment_id") == o["pid"]
+            and _money(result.get("amount")) == o["amount"]
+        )
+        if result.get("status") == "succeeded":
+            await hook({"event": "refund.succeeded", "object": {"id": result["id"]}})
+        elif result.get("status") != "pending":
+            raise Problem("Возврат требует проверки.")
+    else:
+        from .config import bot
+
+        if await bot.refund_star_payment(
+            user_id=o["uid"], telegram_payment_charge_id=o["pid"]
+        ):
+            await stars(o["uid"], o["id"], "XTR", o["amount"], o["pid"], refund=True)
+
+
 async def reconcile():
     if demo():
         return
@@ -373,3 +432,4 @@ async def reconcile():
                     )
 
     await asyncio.gather(*(verify(row["id"]) for row in rows))
+    await capacity_refund()

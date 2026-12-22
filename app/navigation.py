@@ -15,20 +15,39 @@ def fits_caption(text):
     return len(visible.encode("utf-16-le")) <= 2048
 
 
-async def show(msg, body, markup, *, edit=False, home=False):
+async def show(
+    msg, body, markup, *, edit=False, home=False, scene=None, qr=None, plain=False
+):
+    from .banners import photo
+
+    if qr or (scene and env("BOT_BANNERS", "1") == "1" and fits_caption(body)):
+        try:
+            return await photo(
+                msg.chat.id, body, markup, scene, msg if edit else None, qr
+            )
+        except TelegramBadRequest:
+            if edit:
+                try:
+                    sent = await photo(msg.chat.id, body, markup, scene, None, qr)
+                    with suppress(TelegramBadRequest):
+                        await msg.delete()
+                    return sent
+                except TelegramBadRequest:
+                    pass
+            if qr:
+                raise
+    if edit and msg.photo and (plain or scene or not fits_caption(body)):
+        sent = await msg.answer(
+            body, reply_markup=markup, disable_web_page_preview=True
+        )
+        with suppress(TelegramBadRequest):
+            await msg.delete()
+        return sent
     banner = env("HOME_BANNER_FILE_ID") if home and fits_caption(body) else ""
     if edit:
         try:
             if msg.photo:
-                if fits_caption(body):
-                    return await msg.edit_caption(caption=body, reply_markup=markup)
-                # Telegram cannot turn a photo into a long text message in place.
-                sent = await msg.answer(
-                    body, reply_markup=markup, disable_web_page_preview=True
-                )
-                with suppress(TelegramBadRequest):
-                    await msg.delete()
-                return sent
+                return await msg.edit_caption(caption=body, reply_markup=markup)
             if banner:
                 return await msg.edit_media(
                     media=InputMediaPhoto(media=banner, caption=body),

@@ -4,6 +4,7 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 vpn
 COPY app app
+COPY assets/banners/*.jpg assets/banners/
 COPY migrations migrations
 COPY alembic.ini .
 USER vpn

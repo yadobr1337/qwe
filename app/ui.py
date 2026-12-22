@@ -8,7 +8,7 @@ from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
-from . import core, payments
+from . import core, payments, banners
 from . import keyboards as kb
 from . import templates as t
 from .admin import handle_admin
@@ -41,7 +41,7 @@ async def invoice(msg, order):
         raise Problem(t.DISABLED_PAY)
     if order["status"] != "pending":
         raise Problem(t.NOT_PENDING)
-    period = t.PERIODS[order["months"]]
+    period = t.term(order)
     await msg.answer_invoice(
         title=period,
         description=t.invoice(order),
@@ -108,7 +108,7 @@ async def page(uid, action, msg):
         version = cfg["offer_version"]
         user = await one(
             s,
-            """select u.blocked,u.devices,s.status,s.expires_at,s.devices as slots,
+            """select u.blocked,u.trial_used_at,u.devices,s.trial,s.status,s.expires_at,s.devices as slots,
             exists(select 1 from consents where uid=:u and version=:v) as accepted
             from users u left join subscriptions s on s.uid=u.id where u.id=:u""",
             u=uid,
@@ -119,9 +119,20 @@ async def page(uid, action, msg):
             minimum = (
                 await one(
                     s,
-                    "select min(stars) as price from tariffs where enabled and stars>0",
+                    "select min(stars) as price from tariffs where enabled and not archived and stars>0",
                 )
             )["price"]
+    privacy = (
+        [("Политика конфиденциальности", cfg["privacy_url"])]
+        if t.link(cfg.get("privacy_url", ""))
+        else []
+    )
+    eligible = (
+        not user["trial_used_at"]
+        and not t.active(user)
+        and cfg["trial_enabled"] == "1"
+        and cfg["paused"] != "1"
+    )
     if action == "support":
         if t.link(cfg["support"]):
             return t.HELP_TEXT + t.HELP_CONTACT, [
@@ -137,26 +148,62 @@ async def page(uid, action, msg):
     if demo() and uid not in admins:
         return t.CLOSED, []
     if not version or (not demo() and not t.link(cfg["offer_url"])):
-        return t.NO_OFFER, [kb.HELP]
+        return t.NO_OFFER, [*privacy, kb.HELP]
     if action == t.accept_key(version):
         await core.accept(uid, version)
     elif not user["accepted"]:
         accept = (t.ACCEPT, t.accept_key(version))
         if demo():
-            return t.TRIAL_TERMS, [accept]
-        return t.version_text(version), [
+            return t.WELCOME + t.TRIAL_TERMS, [accept, kb.HELP, *privacy]
+        return t.WELCOME + t.version_text(version), [
             (t.OFFER_LINK, cfg["offer_url"]),
             accept,
+            *privacy,
             kb.HELP,
         ]
     op, _, arg = action.partition(":")
+    if op == "account":
+        return t.home_text(
+            user, demo(), minimum
+        ) + f"\n\nTelegram ID · <code>{uid}</code>", [
+            kb.SUB,
+            kb.HISTORY,
+            *privacy,
+            *([(t.OFFER_LINK, cfg["offer_url"])] if t.link(cfg["offer_url"]) else []),
+            kb.BACK,
+        ]
+    if op == "qr" and not preview():
+        sub = await core.sync(uid)
+        if not sub or not t.active(sub) or not t.link(sub.get("url", "")):
+            raise Problem(t.STALE)
+        await show(
+            msg,
+            t.QR_PRIVATE,
+            kb.keyboard([(t.BACK, "sub"), kb.BACK]),
+            edit=True,
+            qr=banners.private_qr(sub["url"]),
+        )
+        return
+    if op in ("free", "activate"):
+        if not eligible:
+            raise Problem(t.STALE)
+        if op == "free":
+            return t.trial_info(int(cfg["trial_hours"])), [
+                ("Активировать бесплатно", "activate"),
+                kb.BACK,
+            ]
+        await core.trial(uid)
+        return await cabinet(uid, "sub")
     if op in ("sub", "devices", "unlink", "confirm"):
         allow = (
             cfg["paused"] != "1"
             and cfg["maintenance"] != "1"
             and (demo() or 0 < int(cfg["slot_stars"]) <= 10000)
         )
-        return await cabinet(uid, action, allow)
+        body, rows = await cabinet(uid, action, allow and not user["trial"])
+        if eligible and body == t.NO_SUB:
+            rows.insert(0, (t.trial_label(int(cfg["trial_hours"])), "free"))
+        return body, rows
     if op == "guide":
         if arg in t.PLATFORMS:
             sub = await core.sync(uid) if not preview() and t.active(user) else None
@@ -169,9 +216,11 @@ async def page(uid, action, msg):
         return t.MISSING, [(t.BACK, "guide"), kb.HELP, kb.BACK]
     if op == "history" and arg.isdecimal() and len(arg) < 7:
         return await history(uid, int(arg))
-    if op in ("buy", "order", "resume", "slot", "trial"):
+    if op in ("buy", "calc", "order", "resume", "slot", "trial"):
         if cfg["paused"] == "1" or cfg["maintenance"] == "1":
             raise Problem(t.PAUSED)
+        if not demo() and op in ("calc", "slot"):
+            return await review(uid, "0:0" if op == "slot" else arg, user, cfg)
         if op == "slot":
             price = int(cfg["slot_stars"])
             if not demo() and not price:
@@ -182,10 +231,12 @@ async def page(uid, action, msg):
             async with tx() as s:
                 tariffs = await many(
                     s,
-                    "select * from tariffs where :demo or (enabled and stars>0) order by id",
+                    "select * from tariffs where not archived and (:demo or (enabled and stars>0)) order by id",
                     demo=demo(),
                 )
             text = t.TRIAL_TARIFFS if demo() else t.TARIFFS
+            if t.active(user):
+                text = text.replace("<b>Тарифы</b>", "<b>Продление подписки</b>")
             return text if tariffs else t.NO_TARIFFS, kb.tariffs(
                 tariffs, user, cfg, demo()
             )
@@ -203,16 +254,72 @@ async def page(uid, action, msg):
             if not order:
                 raise Problem(t.STALE)
         else:
-            months, _, nonce = arg.partition(":")
-            if months not in ("0", "1", "3", "12") or len(nonce) != 24:
+            months, _, rest = arg.partition(":")
+            nonce, *terms = rest.split(":")
+            if not months.isdecimal() or len(months) > 9 or len(nonce) != 24:
                 raise Problem(t.RELOAD)
             if op == "trial":
                 await core.checkout(uid, int(months), "DEMO", nonce)
                 return t.NEW_ORDER, [kb.SUB, kb.BACK]
-            order = await core.checkout(uid, int(months), "XTR", nonce)
+            if not terms:
+                return await review(uid, months + ":0", user, cfg)
+            if len(terms) != 2 or not all(n.isdecimal() and len(n) <= 5 for n in terms):
+                raise Problem(t.STALE)
+            order = await core.checkout(
+                uid,
+                int(months),
+                "XTR",
+                nonce,
+                devices=int(terms[0]),
+                expected_amount=int(terms[1]),
+            )
         await invoice(msg, order)
         return None
-    return t.home(uid, user, cfg, uid in admins, demo(), minimum)
+    if op == "accept" and action != t.accept_key(version):
+        raise Problem(t.STALE)
+    if op not in ("accept", "home"):
+        raise Problem(t.STALE)
+    return t.home_text(user, demo(), minimum).replace(
+        "Личный кабинет", "Добро пожаловать в 1VPN", 1
+    ), kb.menu(user, cfg, uid in admins, eligible)
+
+
+async def review(uid, arg, user, cfg):
+    plan, _, raw = arg.partition(":")
+    if not plan.isdecimal() or len(plan) > 9 or not raw.isdecimal() or len(raw) > 4:
+        raise Problem(t.STALE)
+    pid = int(plan)
+    current = (user["slots"] or 0) if t.active(user) else 0
+    unit = int(cfg["slot_stars"])
+    async with tx() as s:
+        if pid:
+            item = await one(s, "select * from tariffs where id=:p", p=pid)
+            if not item:
+                raise Problem(t.STALE)
+            low = max(item["devices"], current)
+            high = item["max_devices"] if unit else item["devices"]
+            count = int(raw) or max(low, user["devices"] or int(cfg["devices"]))
+            q = core.quote(item, "XTR", count, cfg)
+            total, base, extra = q["amount"], q["base_amount"], q["extra_devices"]
+        else:
+            if not current or not unit or user["trial"]:
+                raise Problem(t.NO_PRICE)
+            previous = await one(
+                s,
+                "select t.max_devices from orders o join tariffs t on t.id=o.months where o.uid=:u and o.delivery='done' and o.months>0 order by o.activated_at desc limit 1",
+                u=uid,
+            )
+            item = None
+            low = current + 1
+            high = previous["max_devices"] if previous else 1000
+            count = int(raw) or low
+            extra = count - current
+            total, base = extra * unit, 0
+    if not low <= count <= high or not 1 <= total <= 10000:
+        raise Problem(t.RELOAD)
+    return t.price_review(
+        item, count, base, extra, total, user["expires_at"]
+    ), kb.review(pid, count, low, high, total)
 
 
 async def acknowledge(event):
@@ -260,6 +367,7 @@ async def handle(
     ):
         return
     command = (msg.text or "").partition(" ")[0].partition("@")[0]
+    action = "home"
     try:
         if await handle_admin(event):
             return
@@ -274,18 +382,27 @@ async def handle(
             return
         body, rows = result
     except Problem as exc:
+        if str(exc) == t.WAIT:
+            return await show(
+                msg, t.WAIT, kb.keyboard([(t.CHECK, action)]), edit=callback, plain=True
+            )
         body, rows = t.failure(exc), [kb.HISTORY, kb.HELP, kb.BACK]
     except Exception as exc:  # noqa: BLE001 - avoid exposing service errors to users
         logger.warning("Cabinet error %s", type(exc).__name__)
         body, rows = t.ERROR, [kb.HELP, kb.BACK]
     if preview():
         body = body.replace(t.TRIAL, "") + "\n\n" + t.PREVIEW
+    if any(k == t.BACK for k, v in rows) and kb.BACK not in rows:
+        rows.append(kb.BACK)
     keyboard = kb.keyboard(rows)
-    home = body.startswith("<b>" + t.HOME_TITLE + "</b>")
+    home = body.startswith("<b>Добро пожаловать в 1VPN</b>") and not body.startswith(
+        (t.WELCOME + t.TRIAL_TERMS, t.WELCOME + t.OFFER)
+    )
     if (
         webhook_reply
         and not callback
         and command == "/start"
+        and env("BOT_BANNERS", "1") != "1"
         and not (home and env("HOME_BANNER_FILE_ID"))
     ):
         # Telegram executes this method directly from the webhook response.
@@ -297,4 +414,11 @@ async def handle(
             reply_markup=keyboard.model_dump(exclude_none=True, mode="json"),
             link_preview_options={"is_disabled": True},
         )
-    await show(msg, body, keyboard, edit=callback, home=home)
+    await show(
+        msg,
+        body,
+        keyboard,
+        edit=callback,
+        home=home,
+        scene="main" if home else banners.scene(action, body),
+    )

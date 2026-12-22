@@ -6,3 +6,11 @@
 !alembic.ini
 !requirements.txt
 **/__pycache__
+
+!app/site/
+!app/site/**
+!app/dashboard_ui/
+!app/dashboard_ui/**
+!assets/
+!assets/banners/
+!assets/banners/*.jpg

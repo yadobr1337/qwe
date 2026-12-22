@@ -6,7 +6,13 @@ from html import escape
 from urllib.parse import urlsplit
 
 MSK = timezone(timedelta(hours=3))
-PERIODS = {0: "Дополнительное устройство", 1: "1 месяц", 3: "3 месяца", 12: "1 год"}
+PERIODS = {
+    0: "Дополнительное устройство",
+    1: "1 месяц",
+    3: "3 месяца",
+    6: "6 месяцев",
+    12: "1 год",
+}
 TRIAL_TERMS = """<b>Условия тестирования</b>
 
 Тестовый режим · списаний нет
@@ -69,6 +75,7 @@ LABELS = {
     "windows": "Windows",
     "macos": "macOS",
     "linux": "Linux",
+    "androidtv": "Android TV",
 }
 PROMPTS = {
     "find": "Введите Telegram ID, @username или UUID Remnawave.",
@@ -80,7 +87,7 @@ PROMPTS = {
     "limit": "Введите индивидуальный лимит устройств от 1 до 1000.",
     "move": "Введите UUID целевого сквада из раздела «Сквады».",
     "note": "Введите персональное уведомление, до 2000 символов.",
-    "grant": "Укажите срок ручной выдачи в месяцах (1, 3 или 12).",
+    "grant": "Укажите номер тарифа для ручной выдачи (1, 3, 6 или 12).",
 }
 
 
@@ -260,7 +267,7 @@ def subscription(sub, count, now=None):
     valid = active(sub, now)
     data = [
         ("Действует до " if valid else "Дата окончания · ")
-        + f"<b>{long_date(until)}</b>"
+        + f"<b>{long_date(until)}, {until.astimezone(MSK):%H:%M} МСК</b>"
     ]
     if valid:
         data.append(remaining(int((until - now).total_seconds())))
@@ -382,7 +389,7 @@ def order(row):
     if row["refunded"]:
         state += f" · Возврат {amount(row['refunded'])}"
     return (
-        f"{long_date(row['created_at'])} · {PERIODS[row['months']]} · {price} · <b>{state}</b>\n"
+        f"{long_date(row['created_at'])} · {term(row)} · {price} · <b>{state}</b>\n"
         f"<blockquote expandable>Номер для поддержки\n<code>{escape(row['id'])}</code></blockquote>"
     )
 
@@ -427,7 +434,13 @@ def dashboard(rows):
 
 
 def issued(order, target, simulated, url):
-    title = "Подписка продлена" if order["renewal"] else "Подписка активирована"
+    title = (
+        "Пробный доступ активирован"
+        if order.get("trial")
+        else "Подписка продлена"
+        if order["renewal"]
+        else "Подписка активирована"
+    )
     state = (
         "Тестовый режим · списаний нет"
         if order.get("demo")
@@ -438,15 +451,16 @@ def issued(order, target, simulated, url):
     hint = (
         "Подключение имитируется."
         if simulated
-        else "Откройте /start → «Подключиться», чтобы получить ссылку."
+        else "Откройте /start → «Моя подписка», чтобы получить ссылку."
     )
-    if not simulated and link(url):
-        hint = f'<a href="{escape(url)}">Подключиться</a>'
     return f"<b>{title}</b>\n\n{state}\n\nДействует до <b>{long_date(target)}</b>\nЛимит устройств · <b>{order['devices']}</b>\n\n{hint}"
 
 
 def limit_issued(order):
-    return f"<b>Лимит увеличен</b>\n\nУстройств · <b>{order['devices']}</b>\nСрок подписки не изменился.\n\nДобавьте устройство по ссылке из подписки."
+    state = (
+        "Оплата прошла" if order.get("currency") in ("RUB", "XTR") else "Лимит увеличен"
+    )
+    return f"<b>{state}</b>\n\nУстройств · <b>{order['devices']}</b>\nСрок подписки не изменился.\n\nДобавьте устройство по ссылке из подписки."
 
 
 REMINDER_ACTIVE = "<b>Срок подписки</b>\n\n"
@@ -492,7 +506,7 @@ def invoice(order):
 
 def tariff_label(item, limit, trial):
     limit_text = quantity(limit, ("устройство", "устройства", "устройств"))
-    text = f"{PERIODS[item['id']]} · {limit_text}"
+    text = f"{term(item)} · {limit_text}"
     if item["traffic"]:
         text += f" · {data_size(item['traffic'])}"
     if not trial:
@@ -509,6 +523,7 @@ def mismatch(uid):
 
 
 AUDIENCES = {
+    "trial": "Пробная подписка",
     "all": "Все пользователи",
     "active": "Активная подписка",
     "expired": "Истёкшая подписка",
@@ -598,7 +613,7 @@ def tariff_list(rows):
     for row in rows:
         state = "Включён" if row["enabled"] else "Выключен"
         lines.append(
-            f"<b>{PERIODS[row['id']]}</b> · {state}\n{row['price'] / 100:.2f} ₽ · {row['stars']} ⭐ · {row['devices']} устр. · {data_size(row['traffic']) if row['traffic'] else '∞'}"
+            f"<b>{term(row)}</b> · {state}\n{row['price'] / 100:.2f} ₽ · {row['stars']} ⭐ · {row['devices']} устр. · {data_size(row['traffic']) if row['traffic'] else '∞'}"
         )
     return "\n\n".join(lines + ["Выберите срок для изменения."])
 
@@ -649,7 +664,7 @@ def log_text(rows):
 
 
 def grant_question(target, value):
-    return f"Выдать подписку на <b>{PERIODS[int(value)]}</b> пользователю <code>{target}</code>?"
+    return f"Выдать подписку на <b>{PERIODS.get(int(value), 'выбранный срок')}</b> пользователю <code>{target}</code>?"
 
 
 def block_question(target):
@@ -682,8 +697,10 @@ REFRESH_SQUADS = "Обновить из Remnawave"
 
 
 def tariff_buttons(row):
-    term = PERIODS[row["id"]]
-    return f"{term} · Изменить", f"{term} · " + ("Выкл." if row["enabled"] else "Вкл.")
+    label = term(row)
+    return f"{label} · Изменить", f"{label} · " + (
+        "Выкл." if row["enabled"] else "Вкл."
+    )
 
 
 def cfg_labels(section, cfg):
@@ -759,3 +776,37 @@ BROADCAST_MISSING = "Рассылка не найдена."
 BUTTONS_CHANGED = "Кнопки изменились. Подтвердите новый предпросмотр."
 
 REOPEN_CAMPAIGN = "Откройте раздел рассылок заново."
+
+WAIT = "⏳ Ожидание VPN"
+CHECK = "Проверить доступность"
+QR = "QR-код"
+QR_PRIVATE = "<b>QR-код подписки</b>\n\nОтсканируйте его на своём устройстве. Не передавайте код другим."
+WELCOME = "<b>Добро пожаловать в 1VPN</b>\n\n"
+
+
+def term(row):
+    if row.get("trial"):
+        return "Пробный доступ"
+    if row.get("period_days"):
+        return quantity(row["period_days"], ("день", "дня", "дней"))
+    months = row.get("period_months") or row.get("months", row.get("id"))
+    return PERIODS.get(months) or quantity(months, ("месяц", "месяца", "месяцев"))
+
+
+def trial_label(hours):
+    value = (
+        quantity(hours // 24, ("день", "дня", "дней"))
+        if hours % 24 == 0
+        else quantity(hours, ("час", "часа", "часов"))
+    )
+    return f"Попробовать {value}"
+
+
+def trial_info(hours):
+    return f"<b>Пробный доступ</b>\n\nБесплатно на <b>{quantity(hours, ('час', 'часа', 'часов'))}</b> · 1 устройство\nБез карты и автоматического продления.\n\nДоступ можно активировать один раз."
+
+
+def price_review(plan, count, base, extra, total, until):
+    title = term(plan) if plan else "Дополнительные устройства"
+    first = f"Тариф · {base} ⭐\n" if plan else f"До {date(until)} · без продления\n"
+    return f"<b>{title}</b>\n\n{first}Устройств · <b>{count}</b>\nДоплата за {extra} доп. устр. · {total - base} ⭐\n\nИтого · <b>{total} ⭐</b>"

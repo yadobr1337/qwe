@@ -120,7 +120,7 @@ async def login(request: Request):
         tariffs = await many(
             s,
             """select t.*,u.devices individual from tariffs t cross join users u
-            where u.id=:uid and t.enabled and t.price>0 order by t.id""",
+            where u.id=:uid and t.enabled and not t.archived and t.price>0 order by t.id""",
             uid=int(uid),
         )
         pending = await one(
@@ -136,7 +136,12 @@ async def login(request: Request):
             content += '<label>Email для чека<input name="email" type="email" required maxlength="254"></label>'
         for t in tariffs:
             devices = t["individual"] or int(cfg["devices"]) or t["devices"]
-            content += f"""<button name="months" value="{t["id"]}">{t["id"]} мес. · {devices} устр. · {t["price"] / 100:.2f} ₽</button>"""
+            period = (
+                f"{t['period_days']} дн."
+                if t["period_days"]
+                else f"{t['period_months'] or t['id']} мес."
+            )
+            content += f"""<button name="months" value="{t["id"]}">{period} · {devices} устр. · {t["price"] / 100:.2f} ₽</button>"""
         if not tariffs:
             content = "<p>Пока нет доступных тарифов.</p>"
     response = _page("Ваша подписка", content + "</form>")
@@ -182,7 +187,7 @@ async def pay(request: Request):
             if not order:
                 raise Problem("Открытых заказов нет. Проверьте историю покупок.")
         else:
-            if form.get("months") not in ("1", "3", "12"):
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", form.get("months", "")):
                 raise HTTPException(400)
             email = None
             if env("YOOKASSA_RECEIPTS", "0") == "1":
@@ -198,6 +203,10 @@ async def pay(request: Request):
             "Проверьте email", "<p>Вернитесь назад и исправьте адрес для чека.</p>"
         )
     except Problem as exc:
+        if str(exc) == "⏳ Ожидание VPN":
+            return HTMLResponse(
+                '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>1VPN</title><p>⏳ Ожидание VPN</p></html>'
+            )
         return _page("Покупка недоступна", f"<p>{escape(str(exc))}</p>")
     except RuntimeError:
         async with tx() as s:
@@ -212,7 +221,7 @@ async def pay(request: Request):
         return await result()
     return _page(
         "Проверьте заказ",
-        f"""<p>Подписка на {order["months"]} мес. · Устройств — {order["devices"]}</p>
+        f"""<p>Подписка · {order["period_days"]} дн. + {order["period_months"]} мес. · Устройств — {order["devices"]}</p>
          <a class="pay" rel="noreferrer" href="{escape(url)}">Оплатить {order["amount"] / 100:.2f} ₽ в ЮKassa</a>""",
     )
 
@@ -221,5 +230,6 @@ async def pay(request: Request):
 async def result():
     return _page(
         "Статус заказа",
-        "<p>Проверьте историю покупок в боте. После подтверждения платежа бот пришлёт ссылку для подключения.</p>",
+        f"""<p>Проверьте историю покупок. Подключение появится после подтверждения платежа.</p>
+         <a href="{escape(env("SITE_URL") or env("PUBLIC_URL"))}/#history">Личный кабинет</a>""",
     )

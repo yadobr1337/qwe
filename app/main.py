@@ -7,6 +7,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request
 
+from . import portal, dashboard
 from .config import admins, bot, demo, env, redis, validate
 from .db import Problem, engine, one, run, tx
 from .payments import hook
@@ -30,7 +31,10 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
 app.include_router(router)
+app.include_router(portal.router)
+app.include_router(dashboard.router)
 
 
 @app.middleware("http")
@@ -45,7 +49,7 @@ async def errors(request, call_next):
         logging.error("Request failure: %s", type(exc).__name__)
         from fastapi.responses import PlainTextResponse
 
-        return PlainTextResponse("Service unavailable", 503)
+        return PlainTextResponse("Сервис временно недоступен", 503)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"

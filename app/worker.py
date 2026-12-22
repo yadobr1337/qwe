@@ -90,10 +90,13 @@ async def heartbeat():
 
 
 async def main():
+    from . import dashboard
+
     validate()
     await asyncio.gather(
         loop(heartbeat, 10),
         loop(fulfillment, 0.5),
+        loop(dashboard.tick, 2),
         loop(payments.reconcile, 30),
         loop(synchronize, 10),
         loop(inventory, 180),

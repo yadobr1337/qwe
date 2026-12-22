@@ -81,6 +81,8 @@ async def test_stars_journey(pg, monkeypatch):
         await click(2, accept_key("1"))
         await click(3, "buy")
         await click(4, outgoing[-1].reply_markup.inline_keyboard[0][0].callback_data)
+        assert "Итого" in outgoing[-1].text and "25 ⭐" in outgoing[-1].text
+        await click(40, outgoing[-1].reply_markup.inline_keyboard[0][0].callback_data)
         invoice = outgoing[-1]
         assert invoice.currency == "XTR"
         price = {

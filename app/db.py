@@ -29,10 +29,13 @@ async def many(s, sql, **params):
 async def settings(s):
     defaults = {
         k: env(k.upper())
-        for k in "support offer_url offer_version ios android windows macos linux".split()
+        for k in "support offer_url offer_version ios android windows macos linux androidtv privacy_url channel_url site_url".split()
     }
     defaults.update(
         maintenance="0",
+        trial_enabled="1",
+        trial_hours="72",
+        slot_price="6000",
         paused="0",
         devices="0",
         notice="Ведём технические работы. Попробуйте позже.",

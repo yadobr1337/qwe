@@ -1,6 +1,5 @@
-import time
 from datetime import UTC, datetime, timedelta
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from dateutil.relativedelta import relativedelta
 
@@ -25,16 +24,17 @@ async def register(uid, username):
         )
 
 
-async def accept(uid, version):
+async def accept(uid, version, channel="bot"):
     async with tx() as s:
         cfg = await settings(s)
         if not cfg["offer_url"] or not version or version != cfg["offer_version"]:
             raise Problem("Условия обновились. Откройте /start.")
         await run(
             s,
-            "insert into consents(uid,version) values(:u,:v) on conflict do nothing",
+            "insert into consents(uid,version,channel) values(:u,:v,:channel) on conflict do nothing",
             u=uid,
             v=version,
+            channel=channel,
         )
 
 
@@ -63,23 +63,26 @@ async def save(s, uid, row):
         devices=row["hwidDeviceLimit"],
         traffic=row["userTraffic"]["usedTrafficBytes"],
     )
-    await run(
+    record = await one(
         s,
         """insert into subscriptions(uid,remote,squad,status,expires_at,devices,traffic)
     values(:uid,:remote,:squad,:status,:expires_at,:devices,:traffic)
     on conflict(uid) do update set squad=:squad,status=:status,expires_at=:expires_at,
-    devices=:devices,traffic=:traffic,synced_at=now()""",
+    devices=:devices,traffic=:traffic,synced_at=now() returning trial""",
         **data,
     )
-    return dict(data, url=row["subscriptionUrl"])
+    return dict(data, trial=record["trial"], url=row["subscriptionUrl"])
 
 
 async def sync(uid):
     async with tx() as s:
-        await lock_user(s, uid)
+        user = await lock_user(s, uid)
         row = await current(s, uid)
         if row:
-            return await save(s, uid, row)
+            result = await save(s, uid, row)
+            if user["blocked"]:
+                result["url"] = ""
+            return result
 
 
 async def devices(uid):
@@ -100,15 +103,23 @@ async def inventory(s):
     groups = await rw.squads()
     await run(s, "update squads set present=false")
     for g in groups:
+        used = g["info"].get("activeCount")
+        if used is None:
+            # Offline adapters return only aggregate memberships.
+            expired = await one(
+                s,
+                "select count(*) n from subscriptions where squad=:id and expires_at<=now()",
+                id=g["uuid"],
+            )
+            used = max(0, g["info"]["membersCount"] - expired["n"])
         await run(
             s,
             """insert into squads(id,name,used) values(:id,:name,:n)
         on conflict(id) do update set name=:name,used=:n,present=true""",
             id=g["uuid"],
             name=g["name"],
-            n=g["info"]["membersCount"],
+            n=used,
         )
-    await run(s, "update squads set enabled=false where not present")
 
 
 async def refresh_squads():
@@ -122,19 +133,73 @@ async def choose(s, uid, desired=None):
         s,
         """select * from (
         select q.*, q.used+(select count(distinct o.uid) from orders o
-          where o.squad=q.id and o.status in ('pending','paid') and o.delivery in ('planned','waiting')
-          and not o.renewal and o.uid<>:u) as occupied
+          where o.squad=q.id and (o.status='paid' or (o.status='pending' and o.reserve_until>clock_timestamp())) and o.delivery in ('planned','waiting')
+          and not o.renewal and o.uid<>:u
+          and not exists(select 1 from subscriptions v where v.uid=o.uid and v.squad=q.id and v.expires_at>now())) as occupied
         from squads q where present and
         (case when cast(:d as text) is null then enabled else id=:d end)
-        ) t where occupied<capacity order by priority,occupied::numeric/capacity desc,id limit 1""",
+        ) t where occupied<capacity order by priority,id limit 1""",
         u=uid,
         d=desired,
     )
 
 
-async def checkout(uid, months, currency, request_id, email=None):
-    trial = currency == "DEMO"
-    if trial and (not demo() or uid not in admins):
+WAIT = "⏳ Ожидание VPN"
+
+
+def live(row):
+    return bool(
+        row
+        and row["activeInternalSquads"]
+        and datetime.fromisoformat(row["expireAt"]) > datetime.now(UTC)
+    )
+
+
+def quote(tariff, currency, devices, cfg):
+    if (
+        currency not in ("XTR", "RUB")
+        or not tariff["enabled"]
+        or tariff.get("archived")
+    ):
+        raise Problem("Тариф недоступен.")
+    base = tariff["price" if currency == "RUB" else "stars"]
+    unit = tariff["extra_price"] if currency == "RUB" else int(cfg["slot_stars"])
+    if devices is None:
+        devices = tariff["devices"]
+    if (
+        type(devices) is not int
+        or not tariff["devices"] <= devices <= tariff["max_devices"]
+    ):
+        raise Problem("Проверьте количество устройств.")
+    extra = devices - tariff["devices"]
+    amount = base + extra * unit
+    if (
+        not base
+        or (extra and not unit)
+        or amount > (10000 if currency == "XTR" else 2147483647)
+    ):
+        raise Problem("Оплата недоступна.")
+    return dict(amount=amount, base_amount=base, extra_devices=extra, devices=devices)
+
+
+async def trial(uid):
+    order = await checkout(uid, 1, "TRIAL", str(uuid4()))
+    await deliver(order["id"])
+    data = await sync(uid)
+    if not data or not data["trial"]:
+        raise Problem(WAIT)
+    return data
+
+
+async def checkout(
+    uid, months, currency, request_id, email=None, devices=None, expected_amount=None
+):
+    free = currency == "TRIAL"
+    paid = currency in ("RUB", "XTR")
+    if not (paid or free or currency in ("DEMO", "MANUAL")) or free and months != 1:
+        raise Problem("Недоступный способ оплаты.")
+    testing = currency == "DEMO"
+    if testing and (not demo() or uid not in admins):
         raise Problem("Тест доступен только администратору.")
     if demo() and currency in ("XTR", "RUB"):
         raise Problem("Платежи отключены.")
@@ -157,96 +222,129 @@ async def checkout(uid, months, currency, request_id, email=None):
                 raise Problem("Примите действующую оферту в /start.")
         existing = await one(s, "select * from orders where id=:i", i=oid)
         if existing:
-            if existing["months"] != months:
+            if (
+                existing["months"] != months
+                or devices is not None
+                and devices != existing["devices"]
+            ):
                 raise Problem("Обновите выбор тарифа.")
             return existing
-        if await one(
+        pending = await one(
             s,
-            "select 1 from orders where uid=:u and status in ('pending','paid') and delivery in ('planned','waiting')",
+            """select * from orders where uid=:u and status in ('pending','paid')
+        and delivery in ('planned','waiting')""",
             u=uid,
-        ):
+        )
+        if pending:
+            if free and pending["trial"]:
+                return pending
             raise Problem(
                 "У вас уже есть незавершённый заказ. Проверьте историю покупок."
             )
-        if months == 0:
-            if currency not in ("XTR", "DEMO"):
-                raise Problem("Недоступный способ оплаты.")
-            amount = 0 if trial else int(cfg["slot_stars"])
-            if not trial and not 1 <= amount <= 10000:
+        if free and (cfg["trial_enabled"] != "1" or user["trial_used_at"]):
+            raise Problem("Пробный доступ недоступен.")
+        row = await current(s, uid)
+        sub = await save(s, uid, row) if row else {}
+        renewal = live(row)
+        squad = sub.get("squad") if renewal else None
+        pm = pd = extra = base = amount = hours = traffic = 0
+        addon_until = None
+        if free:
+            if renewal:
+                raise Problem("У вас уже есть подписка.")
+            limit = 1
+            hours = int(cfg["trial_hours"])
+            if not 1 <= hours <= 8760:
+                raise Problem("Пробный доступ временно недоступен.")
+        elif months == 0:
+            if (
+                not renewal
+                or sub["status"] != "ACTIVE"
+                or sub["trial"]
+                or not sub["devices"]
+                or manual
+            ):
+                raise Problem("Нужна активная платная подписка.")
+            addon_until = sub["expires_at"]
+            limit = sub["devices"] + 1 if devices is None else devices
+            last = await one(
+                s,
+                """select t.max_devices, t.extra_price from orders o join tariffs t on t.id=o.months
+            where o.uid=:uid and o.delivery='done' and o.months>0 order by o.activated_at desc limit 1""",
+                uid=uid,
+            )
+            if type(limit) is not int or not sub["devices"] < limit <= (
+                last["max_devices"] if last else 1000
+            ):
+                raise Problem("Проверьте количество устройств.")
+            extra = limit - sub["devices"]
+            unit = (
+                (last["extra_price"] if last else int(cfg["slot_price"]))
+                if currency == "RUB"
+                else int(cfg["slot_stars"])
+            )
+            amount = 0 if testing else extra * unit
+            if paid and not 1 <= amount <= (10000 if currency == "XTR" else 2147483647):
                 raise Problem("Дополнительные устройства пока недоступны.")
+            traffic = row.get("trafficLimitBytes", 0)
         else:
             tariff = await one(
                 s, "select * from tariffs where id=:m for share", m=months
             )
-            if not tariff or not (manual or trial) and not tariff["enabled"]:
+            if not tariff:
                 raise Problem("Тариф недоступен.")
-            amount = {
-                "DEMO": 0,
-                "MANUAL": 0,
-                "XTR": tariff["stars"],
-                "RUB": tariff["price"],
-            }[currency]
-            if not (manual or trial) and not amount:
-                raise Problem("Оплата недоступна.")
             limit = user["devices"] or int(cfg["devices"]) or tariff["devices"]
-            traffic = tariff["traffic"]
-        row = await current(s, uid)
-        sub = await save(s, uid, row) if row else {}
-        squad = sub.get("squad")
-        if (
-            months
-            and sub
-            and sub["status"] == "ACTIVE"
-            and sub["expires_at"] > datetime.now(UTC)
-            and not user["devices"]
-        ):
-            # Keep purchased extra slots when renewing early, until the extended expiry.
-            if await one(
-                s,
-                "select 1 from orders where uid=:u and months=0 and status='paid' and delivery='done' and target_at>now()",
-                u=uid,
-            ):
+            if renewal:
                 limit = max(limit, sub["devices"] or 0)
-        if months == 0:
-            if (
-                not squad
-                or sub["status"] != "ACTIVE"
-                or sub["expires_at"] <= datetime.now(UTC)
-                or not sub["devices"]
-                or sub["devices"] >= 1000
-            ):
-                raise Problem("Нужна активная подписка с ограничением устройств.")
-            limit = sub["devices"] + 1
-            traffic = row.get("trafficLimitBytes", 0)
+            if paid:
+                if devices is not None and renewal and devices < (sub["devices"] or 0):
+                    raise Problem("Нельзя уменьшить оплаченный лимит.")
+                q = quote(
+                    tariff, currency, devices if devices is not None else limit, cfg
+                )
+                limit, amount, base, extra = (
+                    q["devices"],
+                    q["amount"],
+                    q["base_amount"],
+                    q["extra_devices"],
+                )
+            traffic = tariff["traffic"]
+            pd = tariff["period_days"]
+            pm = tariff["period_months"] or (0 if pd else months)
+        if expected_amount is not None and expected_amount != amount:
+            raise Problem("Цена изменилась. Обновите расчёт.")
         if not squad:
             await inventory(s)
             option = await choose(s, uid)
-            squad = option and option["id"]
-        if squad:
-            return await one(
-                s,
-                """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email,demo)
-            values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo) returning *""",
-                id=oid,
-                u=uid,
-                m=months,
-                a=amount,
-                c="MANUAL" if trial else currency,
-                demo=trial,
-                d=limit,
-                t=traffic,
-                q=squad,
-                r=sub.get("remote"),
-                status="paid" if manual or trial else "pending",
-                renew=bool(months and sub.get("squad")),
-                email=email,
-            )
-        await alert(
+            if not option:
+                raise Problem(WAIT)
+            squad = option["id"]
+        return await one(
             s,
-            f"capacity:{int(time.time() // 3600)}",
-            "Нет свободных мест. Проверьте сквады.",
+            """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email,demo,
+        trial,trial_hours,period_days,period_months,extra_devices,base_amount,addon_until)
+        values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo,:trial,:hours,:pd,:pm,:extra,:base,:addon) returning *""",
+            id=oid,
+            u=uid,
+            m=months,
+            a=amount,
+            c=currency if paid else "MANUAL",
+            demo=testing,
+            d=limit,
+            t=traffic,
+            q=squad,
+            r=sub.get("remote"),
+            status="pending" if paid else "paid",
+            renew=renewal,
+            email=email,
+            trial=free,
+            hours=hours,
+            pd=pd,
+            pm=pm,
+            extra=extra,
+            base=base,
+            addon=addon_until,
         )
-    raise Problem("Свободных мест пока нет. Попробуйте позже.")
 
 
 async def grant(uid, months, request_id):
@@ -262,11 +360,40 @@ async def locked_order(s, oid):
     user = await lock_user(s, row["uid"])
     if user["blocked"]:
         raise Problem("Пользователь заблокирован.")
+    if await one(
+        s,
+        "select 1 from day_targets where uid=:u and state='queued' and target_at is not null",
+        u=row["uid"],
+    ):
+        raise Problem("Дождитесь начисления дней.")
     return await one(
         s,
         "select * from orders where id=:i and status='paid' and delivery in ('waiting','planned') for update",
         i=oid,
     )
+
+
+async def no_capacity(s, o):
+    if o["trial"]:
+        await run(
+            s,
+            "update orders set delivery='void',status='canceled' where id=:id",
+            id=o["id"],
+        )
+        return
+    if o["currency"] == "MANUAL" or not await one(
+        s, "select 1 from payments where order_id=:i", i=o["id"]
+    ):
+        raise Problem(WAIT)
+    await run(
+        s,
+        """update orders set delivery='void',refund_requested_at=now()
+    where id=:id""",
+        id=o["id"],
+    )
+    msg = f"Не удалось выдать доступ. Заказ <code>{o['id']}</code> передан на возврат."
+    await alert(s, "capacity-refund:" + o["id"], msg)
+    await notify(s, o["uid"], "capacity-refund:" + o["id"], msg)
 
 
 async def deliver(oid):
@@ -291,15 +418,20 @@ async def deliver(oid):
                 not row
                 or row["status"] != "ACTIVE"
                 or datetime.fromisoformat(row["expireAt"]) <= datetime.now(UTC)
+                or o["addon_until"]
+                and datetime.fromisoformat(row["expireAt"]) != o["addon_until"]
             ):
-                raise Problem("Срок подписки истёк. Проверьте заказ устройства.")
-            if not row or not row["activeInternalSquads"]:
+                return await no_capacity(s, o)
+            if not live(row):
                 await inventory(s)
                 slot = await choose(s, uid)
                 if not slot:
-                    raise Problem("Нет мест для выдачи.")
+                    return await no_capacity(s, o)
                 await run(
-                    s, "update orders set squad=:q where id=:i", q=slot["id"], i=oid
+                    s,
+                    "update orders set squad=:q,renewal=false where id=:i",
+                    q=slot["id"],
+                    i=oid,
                 )
             now = datetime.now(UTC).replace(microsecond=0)
             start = max(now, datetime.fromisoformat(row["expireAt"])) if row else now
@@ -307,7 +439,8 @@ async def deliver(oid):
                 s,
                 "update orders set delivery='planned',target_at=:t where id=:i",
                 i=oid,
-                t=extend(start, o["months"]),
+                t=extend(start, o["period_months"])
+                + timedelta(days=o["period_days"], hours=o["trial_hours"]),
             )
     async with tx() as s:
         o = await locked_order(s, oid)
@@ -319,7 +452,8 @@ async def deliver(oid):
                 not row
                 or row["status"] != "ACTIVE"
                 or datetime.fromisoformat(row["expireAt"]) != o["target_at"]
-                or row["hwidDeviceLimit"] not in (o["devices"] - 1, o["devices"])
+                or row["hwidDeviceLimit"]
+                not in (o["devices"] - (o["extra_devices"] or 1), o["devices"])
             ):
                 raise Problem(
                     "Условия подписки изменились. Проверьте заказ устройства."
@@ -342,11 +476,12 @@ async def deliver(oid):
             )
             return
         groups = [x["uuid"] for x in row["activeInternalSquads"]] if row else []
-        if not groups:
+        occupied = live(row)
+        if not occupied:
             await inventory(s)
             slot = await choose(s, uid)
             if not slot:
-                raise Problem("Нет мест для выдачи.")
+                return await no_capacity(s, o)
             groups = [slot["id"]]
             await run(s, "update orders set squad=:q where id=:i", q=groups[0], i=oid)
         target = o["target_at"]
@@ -358,8 +493,12 @@ async def deliver(oid):
             hwidDeviceLimit=o["devices"],
             trafficLimitBytes=o["traffic"],
         )
-        if not row or not row["activeInternalSquads"]:
+        if not occupied:
             body["activeInternalSquads"] = groups
+        if occupied and (row["hwidDeviceLimit"] or 0) > o["devices"]:
+            # A second order may already have added devices before a delayed charge.
+            # Do not silently downgrade an active account.
+            return await no_capacity(s, o)
         result = await rw.write(uid, row and row["uuid"], **body)
         sub = await save(s, uid, result)
         if (
@@ -377,6 +516,14 @@ async def deliver(oid):
             q=sub["squad"],
             i=oid,
         )
+        await run(
+            s,
+            "update subscriptions set trial=:trial where uid=:u",
+            trial=o["trial"],
+            u=uid,
+        )
+        if o["trial"]:
+            await run(s, "update users set trial_used_at=now() where id=:u", u=uid)
         await notify(
             s, uid, "issued:" + oid, t.issued(o, target, preview(), sub["url"])
         )
@@ -403,7 +550,8 @@ async def modify(uid, **changes):
                 b=changes["blocked"],
                 u=uid,
             )
-            body["status"] = "DISABLED" if changes["blocked"] else "ACTIVE"
+            if changes["blocked"] or live(row):
+                body["status"] = "DISABLED" if changes["blocked"] else "ACTIVE"
         if "devices" in changes:
             await run(
                 s,
@@ -416,6 +564,10 @@ async def modify(uid, **changes):
             if not row:
                 raise Problem("Сначала выдайте подписку.")
             if "days" in changes:
+                if not live(row):
+                    raise Problem(
+                        "Для возобновления требуется новая выдача с проверкой места."
+                    )
                 target = max(
                     datetime.fromisoformat(row["expireAt"]), datetime.now(UTC)
                 ) + timedelta(days=changes["days"])
@@ -427,5 +579,5 @@ async def modify(uid, **changes):
                 if not await choose(s, uid, changes["squad"]):
                     raise Problem("Сквад недоступен или заполнен.")
                 body["activeInternalSquads"] = [changes["squad"]]
-        if row:
+        if row and body:
             await save(s, uid, await rw.write(uid, row["uuid"], **body))

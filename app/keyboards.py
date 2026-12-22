@@ -52,6 +52,7 @@ def subscription(sub):
     url = sub.get("url") or ""
     if t.active(sub) and t.link(url):
         rows.append((t.CONNECT, url))
+        rows.append((t.QR, "qr"))
         if len(url) <= 256:
             rows.append((t.COPY, url))
     return rows + [(t.RENEW, "buy"), DEVICES, GUIDE, (t.REFRESH, "sub"), BACK]
@@ -87,9 +88,7 @@ def history(orders, page, demo):
 
 def platforms(cfg):
     return [
-        (v, "guide:" + key)
-        for key, v in t.PLATFORMS.items()
-        if key != "linux" or t.link(cfg.get(key, ""))
+        (v, "guide:" + key) for key, v in t.PLATFORMS.items() if key in t.PLATFORMS
     ] + [(t.BACK, "sub"), BACK]
 
 
@@ -99,7 +98,7 @@ def guide(key, cfg, url):
         rows.append((t.IMPORT, url) if len(url) <= 256 else (t.CONNECT, url))
     else:
         rows.append(SUB)
-    if t.link(cfg[key]):
+    if t.link(cfg.get(key, "")):
         rows.append((t.MORE, cfg[key]))
     return rows + [(t.BACK, "guide")]
 
@@ -113,7 +112,11 @@ def tariffs(items, user, cfg, trial):
     for item in items:
         n = item["id"]
         limit = user["devices"] or int(cfg["devices"]) or item["devices"]
-        rows.append(purchase(n, t.tariff_label(item, limit, trial), trial))
+        rows.append(
+            purchase(n, t.tariff_label(item, limit, trial), True)
+            if trial
+            else (t.tariff_label(item, item["devices"], False), f"calc:{n}:0")
+        )
     return rows + [BACK]
 
 
@@ -167,8 +170,12 @@ def keyboard(rows, *, admin_grid=False, broadcast=False):
                         ("sub", "devices"),
                         ("history:0", "support"),
                         ("guide", "sub"),
+                        ("guide", "support"),
+                        ("account", "history:0"),
+                        ("sub", "free"),
                         ("sub", "home"),
                     }
+                    or (label == "+" and layout[-1][0].text == "−")
                     or (value.startswith("guide:") and previous.startswith("guide:"))
                     or (
                         value.startswith("a:")
@@ -252,3 +259,35 @@ def config(section, cfg):
         ]
     )
     return list(zip(t.cfg_labels(section, cfg), keys, strict=True))
+
+
+def menu(user, cfg, admin, eligible):
+    rows = [SUB]
+    if eligible:
+        rows.append((t.trial_label(int(cfg["trial_hours"])), "free"))
+    rows.extend(
+        [
+            (t.RENEW if t.active(user) else "Купить", "buy"),
+            DEVICES,
+            ("Как подключить", "guide"),
+            ("Поддержка", "support"),
+            ("Личный кабинет", "account"),
+            HISTORY,
+        ]
+    )
+    for key, label in (("site_url", "Сайт"), ("channel_url", "Канал")):
+        if t.link(cfg.get(key, "")):
+            rows.append((label, cfg[key]))
+    if admin:
+        rows.append((t.ADMIN, "a:menu"))
+    return rows
+
+
+def review(plan, count, low, high, total):
+    return [
+        (f"Оплатить · {total} ⭐", f"order:{plan}:{token_hex(12)}:{count}:{total}"),
+        ("−", f"calc:{plan}:{max(low, count - 1)}"),
+        ("+", f"calc:{plan}:{min(high, count + 1)}"),
+        (t.BACK, "buy" if plan else "devices"),
+        BACK,
+    ]
