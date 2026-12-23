@@ -10,8 +10,9 @@ from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from .config import bot, env, redis
-from .core import checkout
+from . import yoo
+from .config import bot, env, redis, demo
+from .core import checkout, quote
 from .db import Problem, alert, many, one, settings, tx
 from .payments import check
 
@@ -25,10 +26,12 @@ def _page(title, content):
     <title>1VPN · {title}</title><style>
     body{{background:#0d1421;color:#ebf3ff;font:17px/1.5 system-ui;margin:0}}
     main{{max-width:460px;margin:9vh auto;padding:24px}}
-    strong,a{{color:#72dfd1}}h1{{line-height:1.15;font-size:32px}}
+    strong,a{{color:#a5f3d0}}h1{{line-height:1.15;font-size:32px}}
     input,button,.pay{{font:inherit;padding:14px;box-sizing:border-box;border-radius:12px;
     width:100%;margin:8px 0;border:0;display:block}}
-    button,.pay{{background:#72dfd1;color:#0d1421;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}}
+    button,.pay{{background:#3259e8;color:white;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}}
+    fieldset{{border:1px solid #33425d;border-radius:16px;margin:20px 0;padding:16px}}
+    fieldset label{{display:block;padding:9px;cursor:pointer}}input[type=radio]{{display:inline;width:auto;accent-color:#3259e8;margin-right:12px}}
     p{{color:#b4c5dc}} </style><main><strong>1VPN</strong><h1>{title}</h1>
     {content}<p><a href="/shop">Вернуться к началу</a></p></main></html>""",
         headers={
@@ -56,6 +59,12 @@ async def _form(request):
 @router.get("")
 @router.get("/")
 async def home():
+    store = None if demo() else await yoo.current()
+    if not store or not store.ready or store.test and env("YOOKASSA_CONFIG_KEY"):
+        return _page(
+            "Магазин 1VPN",
+            "<p>Продажи пока закрыты. Оплата подписок временно недоступна.</p>",
+        )
     return _page(
         "Вход в магазин",
         """<p>Сначала откройте /start в боте 1VPN и примите оферту.
@@ -128,25 +137,36 @@ async def login(request: Request):
             "select id from orders where uid=:uid and currency='RUB' and status='pending'",
             uid=int(uid),
         )
+    store = await yoo.current()
     content = '<form method="post" action="/shop/pay">'
     if pending:
         content += '<button name="resume" value="1">Продолжить оплату заказа</button>'
     else:
-        if env("YOOKASSA_RECEIPTS", "0") == "1":
+        if store.receipts:
             content += '<label>Email для чека<input name="email" type="email" required maxlength="254"></label>'
+        content += "<fieldset><legend>Способ оплаты</legend>"
+        for i, k in enumerate(store.methods):
+            content += f'<label><input type="radio" name="method" value="{k}" required {"checked" if not i else ""}>{yoo.METHODS[k]}</label>'
+        content += (
+            "</fieldset><p>Выберите тариф. Оплата пройдёт на странице ЮKassa.</p>"
+        )
         for t in tariffs:
             devices = t["individual"] or int(cfg["devices"]) or t["devices"]
+            try:
+                price = quote(t, "RUB", devices, cfg)["amount"]
+            except Problem:
+                continue
             period = (
                 f"{t['period_days']} дн."
                 if t["period_days"]
                 else f"{t['period_months'] or t['id']} мес."
             )
-            content += f"""<button name="months" value="{t["id"]}">{period} · {devices} устр. · {t["price"] / 100:.2f} ₽</button>"""
-        if not tariffs:
+            content += f"""<button name="choice" value="{t["id"]}:{price}">{period} · {devices} устр. · {price / 100:.2f} ₽</button>"""
+        if 'name="choice"' not in content:
             content = "<p>Пока нет доступных тарифов.</p>"
     response = _page("Ваша подписка", content + "</form>")
     response.set_cookie(
-        "__Host-1vpn", sid, max_age=900, secure=True, httponly=True, samesite="strict"
+        "__Host-1vpn", sid, max_age=900, secure=True, httponly=True, samesite="lax"
     )
     return response
 
@@ -163,7 +183,8 @@ async def pay(request: Request):
     if not uid:
         return _page("Войдите повторно", "<p>Сеанс истёк.</p>")
     uid = int(uid)
-    if not env("YOOKASSA_SHOP_ID") or not env("YOOKASSA_SECRET_KEY"):
+    store = await yoo.current()
+    if not store.ready or store.test and env("YOOKASSA_CONFIG_KEY"):
         return _page("Оплата недоступна", "<p>Попробуйте позже.</p>")
     try:
         if form.get("resume") == "1":
@@ -187,16 +208,24 @@ async def pay(request: Request):
             if not order:
                 raise Problem("Открытых заказов нет. Проверьте историю покупок.")
         else:
-            if not re.fullmatch(r"[1-9][0-9]{0,8}", form.get("months", "")):
+            method = form.get("method")
+            choice = form.get("choice", "")
+            if method not in store.methods or not re.fullmatch(
+                r"[1-9][0-9]{0,8}:[0-9]{1,10}", choice
+            ):
                 raise HTTPException(400)
+            months, price = map(int, choice.split(":"))
             email = None
-            if env("YOOKASSA_RECEIPTS", "0") == "1":
+            if store.receipts:
                 email = validate_email(
                     form.get("email", ""),
                     check_deliverability=False,
                     allow_smtputf8=False,
                 ).ascii_email
-            order = await checkout(uid, int(form["months"]), "RUB", sid, email)
+            order = await checkout(
+                uid, months, "RUB", sid, email, expected_amount=price, yoo_method=method
+            )
+        await redis.set("shop:order:" + sid, str(order["id"]), ex=900)
         url = await check(order["id"])
     except EmailNotValidError:
         return _page(
@@ -218,18 +247,48 @@ async def pay(request: Request):
             "<p>Войдите снова через несколько минут, чтобы проверить заказ.</p>",
         )
     if not url:
-        return await result()
+        return await result(request)
+    label = yoo.METHODS.get(order["yoo_method"], "ЮKassa")
+    period = (
+        f"{order['period_days']} дн."
+        if order["period_days"]
+        else f"{order['period_months']} мес."
+    )
     return _page(
         "Проверьте заказ",
-        f"""<p>Подписка · {order["period_days"]} дн. + {order["period_months"]} мес. · Устройств — {order["devices"]}</p>
+        f"""<p>Подписка · {period} · Устройств — {order["devices"]}</p><p>Способ оплаты · <strong>{label}</strong></p>
          <a class="pay" rel="noreferrer" href="{escape(url)}">Оплатить {order["amount"] / 100:.2f} ₽ в ЮKassa</a>""",
     )
 
 
 @router.get("/return")
-async def result():
+async def result(request: Request):
+    sid = request.cookies.get("__Host-1vpn", "")
+    if re.fullmatch(r"[a-zA-Z0-9_-]{43}", sid):
+        uid = await redis.get("shop:session:" + sid)
+        oid = await redis.get("shop:order:" + sid)
+        if uid and oid:
+            async with tx() as s:
+                row = await one(
+                    s,
+                    "select status from orders where id=:o and uid=:u and currency='RUB'",
+                    o=oid,
+                    u=int(uid),
+                )
+            if row:
+                if row["status"] == "paid":
+                    return _page(
+                        "Платёж получен", "<p>Статус подписки доступен в боте 1VPN.</p>"
+                    )
+                if row["status"] == "pending":
+                    return _page(
+                        "Проверяем оплату",
+                        '<p>Это займёт несколько минут. Повторно платить не нужно.</p><a class="pay" href="/shop/return">Обновить статус</a>',
+                    )
+                return _page(
+                    "Заказ закрыт", "<p>Проверьте историю покупок в боте 1VPN.</p>"
+                )
     return _page(
         "Статус заказа",
-        f"""<p>Проверьте историю покупок. Подключение появится после подтверждения платежа.</p>
-         <a href="{escape(env("SITE_URL") or env("PUBLIC_URL"))}/#history">Личный кабинет</a>""",
+        "<p>Проверьте историю покупок в боте 1VPN. Подписка появится после подтверждения платежа.</p>",
     )

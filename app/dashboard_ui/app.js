@@ -99,9 +99,18 @@ function broadcasts(rows){
  return section('Новая рассылка',form('broadcast',sel('audience','Получатели',{all:'Все',active:'Активные',trial:'Пробные',expired:'Истекшие'})+input('media','Фото · file_id Telegram')+'<label>Текст<textarea name="body" required></textarea></label><label>Кнопки · по одной на строку<textarea name="buttons" placeholder="Текст | https://…"></textarea></label>','Предпросмотр','primary'))+
  table('Дата|Группа|Статус|Доставлено|Ошибки',rows.map(r=>[dt(r.created_at),state(r.audience),state(r.status),r.ok+' из '+r.n,r.errors]))
 }
+function yooForm(y){
+ if(!y)return '';
+ const state=y.ready?(y.test?'Тестовый магазин':'Магазин подключён')+' · '+esc(y.methods.join(' и ')):'Магазин не подключён';
+ const note=y.demo?'Продажи выключены. Проверка ключа не включает оплату.':'При сохранении будут обновлены настройки действующего магазина.';
+ const fields=input('shop','Shop ID',y.shop)+'<label>Секретный ключ<input type="password" name="secret" required autocomplete="new-password" maxlength="256"></label>'+
+ '<details><summary>Чеки и НДС</summary><p>Если в ЮKassa настроена отправка чеков, запросим email автоматически. Проверьте код НДС для вашей услуги.</p>'+
+ yn('receipts','Всегда передавать данные для чека',y.receipts)+input('vat','Код НДС ЮKassa',y.vat,'number')+'</details>';
+ return section('ЮKassa','<a href="/shop" target="_blank" rel="noopener">Магазин ↗</a><p>'+state+'</p><p>'+note+' Сохраняются способы оплаты, доступные в ЮKassa. Статус платежа проверяется автоматически.</p>'+(y.writable?form('yookassa',fields,'Проверить и сохранить','primary'):'<p>Хранилище ключей не настроено.</p>'));
+}
 function settings(d){
  const labels={maintenance:'Технический режим',notice:'Сообщение при техработах',paused:'Приостановить продажи',reminders:'Напоминания об окончании',devices:'Базовый лимит · 0 по тарифу',trial_enabled:'Пробный доступ',trial_hours:'Пробный период, часы',slot_stars:'Место, Stars',slot_price:'Место, коп.',offer_url:'Оферта',offer_version:'Версия оферты',support:'Поддержка',privacy_url:'Политика конфиденциальности',site_url:'Сайт',channel_url:'Канал',ios:'iOS',android:'Android',windows:'Windows',macos:'macOS',linux:'Linux',androidtv:'Android TV'};
- return section('Права доступа',Object.entries(d.roles).map(([u,r])=>form('role',hid('uid',u)+sel('role',u,{owner:'Владелец',editor:'Оператор · синхронизация, лимиты и перенос',viewer:'Только просмотр'},r))).join(''))+
+ return yooForm(d.yoo)+section('Права доступа',Object.entries(d.roles).map(([u,r])=>form('role',hid('uid',u)+sel('role',u,{owner:'Владелец',editor:'Оператор · синхронизация, лимиты и перенос',viewer:'Только просмотр'},r))).join(''))+
  section('Параметры',Object.entries(d.cfg).map(([k,v])=>form('setting',hid('key',k)+(['paused','maintenance','trial_enabled','reminders'].includes(k)?yn('value',labels[k],v):input('value',labels[k]||'Приложение · '+labels[k.replace('_app','')],v)))).join(''))
 }
 const render={overview,card:profile,jobs,broadcasts,settings,log,
@@ -153,6 +162,10 @@ view.onsubmit=async e=>{
  if(a==='filter'){filter=d;return load()}
  button.disabled=true;
  try{
+ if(a==='yookassa'){
+ if(!await confirmAction('Проверить данные в ЮKassa и сохранить настройки магазина?'))return;
+ await api('/admin/api/yookassa',d);f.reset();toast('Данные магазина проверены и сохранены');await load();return
+ }
  if(a==='devices'){
  const r=await api('/admin/api/devices',d);
  $('#devices').innerHTML=table('Модель|Платформа|Версия',r.devices.map(row=>row.map(esc)));return

@@ -1,4 +1,7 @@
 import re
+import pytest
+from cryptography.fernet import Fernet
+from app import yoo, dashboard
 from unittest.mock import AsyncMock
 import httpx
 from fakeredis.aioredis import FakeRedis
@@ -6,7 +9,8 @@ from app import main, web, payments, core, rw, worker
 from app.db import tx, one, run
 
 
-async def test_login_checkout_webhook_retry(pg, monkeypatch):
+@pytest.mark.parametrize("method", ["sbp", "bank_card"])
+async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
     origin = "https://shop.example.org"
     secret = "z" * 40
     for name, value in dict(
@@ -46,6 +50,7 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch):
 
     async def api(path, body=None, key=None):
         if body:
+            assert body["payment_method_data"] == {"type": method}
             p.update(amount=body["amount"], metadata=body["metadata"])
         return p
 
@@ -65,8 +70,13 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch):
         assert "недействителен" in (await browser.post("/shop/login", data=data)).text
         assert (
             "https://example.org/pay"
-            in (await browser.post("/shop/pay", data={"months": "1"})).text
+            in (
+                await browser.post(
+                    "/shop/pay", data={"choice": "1:12900", "method": method}
+                )
+            ).text
         )
+        assert "Проверяем оплату" in (await browser.get("/shop/return")).text
         p.update(paid=True, status="succeeded")
         for _ in range(2):
             assert (
@@ -75,6 +85,7 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch):
                     json={"object": {"id": "ext"}, "event": "payment.succeeded"},
                 )
             ).status_code == 200
+        assert "Платёж получен" in (await browser.get("/shop/return")).text
         monkeypatch.setattr(rw, "write", AsyncMock(side_effect=TimeoutError))
         await worker.fulfillment()
         async with tx() as s:
@@ -101,3 +112,34 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch):
         async with tx() as s:
             assert (await one(s, "select delivery from orders"))["delivery"] == "done"
             assert (await one(s, "select count(*) n from payments"))["n"] == 1
+
+
+async def test_store(pg, monkeypatch):
+    monkeypatch.setenv("YOOKASSA_CONFIG_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("BILLING_MODE", "demo")
+    monkeypatch.setenv("ADMIN_ONLY", "1")
+    secret = Fernet.generate_key().decode()
+    monkeypatch.setattr(
+        yoo,
+        "inspect_shop",
+        AsyncMock(
+            return_value=dict(
+                test=False, payment_methods=["sbp"], fiscalization={"enabled": True}
+            )
+        ),
+    )
+    async with tx() as s:
+        await yoo.save(s, dict(shop="123", secret=secret))
+        assert (
+            secret
+            not in (await one(s, "select credentials from yoo_store"))["credentials"]
+        )
+        cfg = await yoo.current(s)
+        assert cfg.secret == secret and cfg.receipts and cfg.ready
+        data = await dashboard.read(s, "settings", 123, "", "", 0, "")
+        assert secret not in str(data) and data["yoo"]["methods"] == ["СБП"]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="https://example.org"
+    ) as client:
+        assert "Продажи пока закрыты" in (await client.get("/shop")).text
+        assert (await client.post("/shop/pay")).status_code == 403

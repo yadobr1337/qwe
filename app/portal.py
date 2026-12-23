@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import core, payments, portal_auth, templates as t, rw
+from . import yoo
 from .config import demo, env, admins
 from .db import Problem, tx, one, many, settings, alert
 
@@ -91,7 +92,7 @@ async def account(uid):
         slot=int(cfg["slot_price"]),
         paused=cfg["paused"] == "1",
         demo=demo(),
-        receipts=env("YOOKASSA_RECEIPTS") == "1",
+        receipts=(await yoo.current()).receipts,
     )
 
 
@@ -218,14 +219,15 @@ class Purchase(BaseModel):
 @router.post("/shop/checkout")
 async def checkout(request: Request, data: Purchase):
     uid = await owner(request)
-    if demo() or not env("YOOKASSA_SHOP_ID") or not env("YOOKASSA_SECRET_KEY"):
+    store = await yoo.current()
+    if demo() or not store.ready:
         raise HTTPException(403, "Оплата пока недоступна.")
     try:
         email = (
             validate_email(
                 data.email, check_deliverability=False, allow_smtputf8=False
             ).ascii_email
-            if env("YOOKASSA_RECEIPTS") == "1"
+            if store.receipts
             else None
         )
     except EmailNotValidError:

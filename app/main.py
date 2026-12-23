@@ -42,6 +42,14 @@ app.include_router(mini.router)
 @app.middleware("http")
 async def errors(request, call_next):
     path = request.url.path
+    shop = bool(env("YOOKASSA_CONFIG_KEY")) and path in {
+        "/shop",
+        "/shop/",
+        "/shop/code",
+        "/shop/login",
+        "/shop/pay",
+        "/shop/return",
+    }
     if env("ADMIN_ONLY") == "1":
         if path in {"/", "/portal/login", "/portal/code", "/admin/"}:
             return RedirectResponse(
@@ -49,19 +57,28 @@ async def errors(request, call_next):
                 303,
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
-        if path.startswith(("/portal", "/shop")) and path not in {
-            "/portal/session",
-            "/portal/logout",
-            "/portal/totp",
-            "/portal/admin-link",
-            "/portal/static/Inter.ttf",
-        }:
+        if (
+            not shop
+            and path.startswith(("/portal", "/shop"))
+            and path
+            not in {
+                "/portal/session",
+                "/portal/logout",
+                "/portal/totp",
+                "/portal/admin-link",
+                "/portal/static/Inter.ttf",
+            }
+        ):
             return PlainTextResponse(
                 "Личный кабинет временно отключён.",
                 404,
                 headers={"Cache-Control": "no-store"},
             )
-    if demo() and request.url.path.startswith(("/shop", "/yookassa/")):
+    if (
+        demo()
+        and path.startswith(("/shop", "/yookassa/"))
+        and not (shop and request.method == "GET" and path in {"/shop", "/shop/"})
+    ):
         return PlainTextResponse("Платежи отключены", 403)
     try:
         response = await call_next(request)
@@ -71,7 +88,7 @@ async def errors(request, call_next):
         return PlainTextResponse("Сервис временно недоступен", 503)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = (
-        "same-origin" if path == "/portal/login" else "no-referrer"
+        "same-origin" if shop or path == "/portal/login" else "no-referrer"
     )
     if path not in {"/mini", "/mini/"}:
         response.headers["X-Frame-Options"] = "DENY"

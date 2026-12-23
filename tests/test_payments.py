@@ -134,6 +134,10 @@ async def test_shop_origin_and_auth(monkeypatch):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=shop), base_url="https://example.org"
     ) as client:
+        monkeypatch.setenv("YOOKASSA_SHOP_ID", "77")
+        monkeypatch.delenv("YOOKASSA_SECRET_KEY", raising=False)
+        assert "Продажи пока закрыты" in (await client.get("/shop")).text
+        monkeypatch.setenv("YOOKASSA_SECRET_KEY", "test")
         assert "Telegram ID" in (await client.get("/shop")).text
         assert (
             await client.post(

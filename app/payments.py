@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import yoo
 from .config import env, demo
 from .db import Problem, alert, many, notify, one, run, settings, tx
 
@@ -29,7 +30,9 @@ def _id(value):
 
 async def _api(path, body=None, key=None):
     _require(not demo())
-    auth = (env("YOOKASSA_SHOP_ID"), env("YOOKASSA_SECRET_KEY"))
+    store = await yoo.current()
+    _require(not (store.test and env("YOOKASSA_CONFIG_KEY")))
+    auth = (store.shop, store.secret)
     if not all(auth):
         raise Problem("Оплата временно недоступна.")
     async with httpx.AsyncClient(
@@ -57,7 +60,8 @@ async def _api(path, body=None, key=None):
     raise RuntimeError("Payment API unavailable")
 
 
-def _body(o):
+def _body(o, store=None):
+    store = store or yoo.legacy()
     amount = {
         "value": f"{o['amount'] // 100}.{o['amount'] % 100:02d}",
         "currency": "RUB",
@@ -80,13 +84,16 @@ def _body(o):
         "metadata": {"order_id": o["id"]},
         "confirmation": {"type": "redirect", "return_url": origin + "/shop/return"},
     }
-    if env("YOOKASSA_RECEIPTS", "0") == "1":
+    if o.get("yoo_method"):
+        _require(o["yoo_method"] in store.methods)
+        body["payment_method_data"] = {"type": o["yoo_method"]}
+    if store.receipts:
         _require(o["email"])
         item = {
             "description": description,
             "quantity": "1.00",
             "amount": amount,
-            "vat_code": int(env("YOOKASSA_VAT_CODE", "1")),
+            "vat_code": store.vat,
             "payment_mode": env("YOOKASSA_PAYMENT_MODE", "full_payment"),
             "payment_subject": env("YOOKASSA_PAYMENT_SUBJECT", "service"),
         }
@@ -218,11 +225,9 @@ async def stars(uid, payload, currency, amount, charge=None, refund=False):
 
 async def _apply(p, pid, oid=None, refund=None):
     _require(_id(p.get("id")) == pid)
-    _require(
-        env("YOOKASSA_SHOP_ID")
-        and (p.get("recipient") or {}).get("account_id") == env("YOOKASSA_SHOP_ID")
-    )
-    _require(p.get("test") is (env("YOOKASSA_TEST", "1") == "1"))
+    store = await yoo.current()
+    _require(store.shop and (p.get("recipient") or {}).get("account_id") == store.shop)
+    _require(p.get("test") is store.test)
     meta = (p.get("metadata") or {}).get("order_id")
     _require(meta and (oid is None or oid == meta))
     status = p.get("status")
@@ -354,7 +359,7 @@ async def check(order_id):
         p = await _api("payments/" + _id(o["pid"]))
     else:
         _require(o["status"] == "pending")
-        p = await _api("payments", _body(o), order_id)
+        p = await _api("payments", _body(o, await yoo.current()), order_id)
     return await _apply(p, o["pid"] or _id(p.get("id")), order_id)
 
 

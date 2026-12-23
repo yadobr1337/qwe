@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from . import admin, core, day_jobs, payments, reports, rw
+from . import yoo
 from .config import admins, demo, env, bot
 from .db import Problem, many, one, run, settings, tx
 from .portal_auth import admin_uid
@@ -94,7 +95,7 @@ async def overview(s, period):
         },
         "squads": await squads(s),
         "demo": demo(),
-        "yoo": bool(env("YOOKASSA_SHOP_ID") and env("YOOKASSA_SECRET_KEY")),
+        "yoo": (await yoo.current(s)).ready,
         "rw": bool(env("REMNAWAVE_TOKEN")),
         "bars": await many(
             s,
@@ -203,6 +204,7 @@ async def read(s, page, actor, q, status, offset, sort):
         cfg = await settings(s)
         return {
             "cfg": {k: cfg.get(k, "1" if k == "reminders" else "") for k in KEYS},
+            "yoo": await yoo.summary(s) if (await role(s, actor)) == "owner" else None,
             "roles": {str(u): await role(s, u) for u in admins},
             "me": actor,
         }
@@ -553,6 +555,10 @@ async def write(action: str, request: Request, uid: int = Depends(admin_uid)):
                 not in ("refresh", "sync", "limit", "move", "check", "devices")
             ):
                 raise HTTPException(403, "Недостаточно прав.")
+            if action == "yookassa":
+                await yoo.save(s, d)
+                await admin.audit(s, uid, "Веб · настройки ЮKassa")
+                return {"ok": True}
             result = await act(s, uid, action, d)
             detail = " ".join(
                 d[k][:100]

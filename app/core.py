@@ -5,7 +5,8 @@ from dateutil.relativedelta import relativedelta
 
 from . import rw
 from . import templates as t
-from .config import admins, demo, preview
+from . import yoo
+from .config import admins, demo, preview, env
 from .db import Problem, alert, notify, one, run, settings, tx
 
 
@@ -192,8 +193,17 @@ async def trial(uid):
 
 
 async def checkout(
-    uid, months, currency, request_id, email=None, devices=None, expected_amount=None
+    uid,
+    months,
+    currency,
+    request_id,
+    email=None,
+    devices=None,
+    expected_amount=None,
+    yoo_method=None,
 ):
+    if yoo_method is not None and (currency != "RUB" or yoo_method not in yoo.METHODS):
+        raise Problem("Выберите способ оплаты.")
     free = currency == "TRIAL"
     paid = currency in ("RUB", "XTR")
     if not (paid or free or currency in ("DEMO", "MANUAL")) or free and months != 1:
@@ -220,10 +230,21 @@ async def checkout(
                 v=cfg["offer_version"],
             ):
                 raise Problem("Примите действующую оферту в /start.")
+        if currency == "RUB" and env("YOOKASSA_CONFIG_KEY"):
+            await run(s, "select pg_advisory_xact_lock(1785007)")
+            store = await yoo.current(s)
+            if (
+                not store.ready
+                or store.test
+                or (yoo_method and yoo_method not in store.methods)
+                or (store.receipts and not email)
+            ):
+                raise Problem("Настройки оплаты изменились. Откройте магазин заново.")
         existing = await one(s, "select * from orders where id=:i", i=oid)
         if existing:
             if (
                 existing["months"] != months
+                or existing["yoo_method"] != yoo_method
                 or devices is not None
                 and devices != existing["devices"]
             ):
@@ -322,8 +343,8 @@ async def checkout(
         return await one(
             s,
             """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email,demo,
-        trial,trial_hours,period_days,period_months,extra_devices,base_amount,addon_until)
-        values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo,:trial,:hours,:pd,:pm,:extra,:base,:addon) returning *""",
+        trial,trial_hours,period_days,period_months,extra_devices,base_amount,addon_until,yoo_method)
+        values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo,:trial,:hours,:pd,:pm,:extra,:base,:addon,:method) returning *""",
             id=oid,
             u=uid,
             m=months,
@@ -344,6 +365,7 @@ async def checkout(
             extra=extra,
             base=base,
             addon=addon_until,
+            method=yoo_method,
         )
 
 
