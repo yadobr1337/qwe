@@ -17,3 +17,5 @@ app.admin async handle_admin(event: Message|CallbackQuery) -> bool, callback pre
 
 ## 004–006
 Tariff id and orders.months are selectors, not duration. Use period_days and period_months snapshots, trial_hours and trial, devices, extra_devices, base_amount, addon_until, reserve_until. Shared core.trial(uid), checkout(..., devices=target, expected_amount=amount), accept(uid, version, channel). Trial entitlement is consumed only on confirmed panel delivery. Manual squad definitions use UUID and optional nodes metadata from accessible-nodes. No infrastructure writes. See PLATFORM.md for origins, bot, dashboard and worker.
+
+008. promos(code,pct,enabled,created_at), users.promo_code и снимок orders(promo_code,discount_pct,discount_amount). amount остаётся суммой к оплате, в копейках либо XTR. На аккаунт разрешена одна оплаченная подписка с каждым кодом. Возврат не восстанавливает код. Ввод не расходует скидку. Отдельные места, trial и ручная выдача исключены. legal_drafts — частные редактируемые тексты владельца, не публичные условия.

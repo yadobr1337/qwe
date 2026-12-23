@@ -122,7 +122,7 @@ def tariffs(items, user, cfg, trial):
             if trial
             else (t.tariff_label(item, item["devices"], False), f"calc:{n}:0")
         )
-    return rows + [BACK]
+    return rows + [(t.PROMO, "promo"), BACK]
 
 
 def admin(items, back):
@@ -241,7 +241,7 @@ def pager(action, page, more):
 
 
 def admin_tariffs(rows):
-    buttons = []
+    buttons = [("Промокоды", "promos:0")]
     for row in rows:
         edit, switch = t.tariff_buttons(row)
         buttons.extend(
@@ -255,7 +255,10 @@ def admin_tariffs(rows):
 
 def config(section, cfg):
     if section == "settings":
-        return [(label, "ask:set:" + key) for key, label in t.LABELS.items()]
+        return [
+            ("Оферта · черновик", "legal:offer:0"),
+            ("Политика · черновик", "legal:privacy:0"),
+        ] + [(label, "ask:set:" + key) for key, label in t.LABELS.items()]
     keys = (
         ["ask:set:devices", "ask:set:slot_stars", "ask:find"]
         if section == "devices"
@@ -278,6 +281,7 @@ def menu(user, cfg, admin, eligible):
             DEVICES,
             ("Как подключить", "guide"),
             ("Поддержка", "support"),
+            (t.PROMO, "promo"),
             ("Личный кабинет", "account"),
             HISTORY,
         ]
@@ -315,3 +319,19 @@ def web_admin(link):
             else {}
         ),
     )
+
+
+def promos(rows, start):
+    buttons = [("Создать промокод", "ask:promo")]
+    buttons.extend(
+        (
+            ("Отключить " if r["enabled"] else "Включить ") + r["code"],
+            f"togglepromo:{r['code']}:{int(not r['enabled'])}",
+        )
+        for r in rows[:8]
+    )
+    if start:
+        buttons.append(("‹ Предыдущие", f"promos:{start - 8}"))
+    if len(rows) > 8:
+        buttons.append(("Следующие ›", f"promos:{start + 8}"))
+    return buttons

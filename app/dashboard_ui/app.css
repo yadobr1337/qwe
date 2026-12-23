@@ -9,3 +9,6 @@
 .signin strong{font-size:24px;letter-spacing:-1px}.signin span{color:#a6a4ff}.signin h2{margin-top:24px;font-size:23px}
 .signin p,section:has(form[data-act="totp"]) p{color:#c3c4d2;line-height:1.55}.signin a.primary{display:block;text-align:center;padding:14px 18px;border-radius:14px;margin:24px 0 16px;font-weight:600;background:#b9b6ff;color:#151523}
 .signin p:last-child{font-size:13px;margin:0}form[data-act="totp"]{display:grid;grid-template-columns:1fr;gap:14px}form[data-act="totp"] input{font-size:22px;letter-spacing:.2em;width:100%}
+
+
+form[data-act="legal"]{display:grid;grid-template-columns:1fr;gap:12px}form[data-act="legal"] textarea{display:block;width:100%;font:15px/1.6 system-ui;min-height:320px;padding:16px;resize:vertical}

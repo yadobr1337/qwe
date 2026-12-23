@@ -46,11 +46,14 @@ async def settings(s, uid=None):
     defaults.setdefault("slot_stars", "0")
     if demo():
         defaults.update(
-            offer_version="trial-open-1"
+            offer_version="trial-open-2"
             if uid is not None and uid not in admins
-            else "trial-1",
+            else "trial-2",
             offer_url="terms",
         )
+        if env("PUBLIC_URL").startswith("https://"):
+            defaults["privacy_url"] = env("PUBLIC_URL").rstrip("/") + "/mini/data"
+            defaults["test_url"] = env("PUBLIC_URL").rstrip("/") + "/mini/terms"
     return defaults
 
 

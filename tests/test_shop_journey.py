@@ -24,12 +24,16 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(web, "redis", FakeRedis(decode_responses=True))
     monkeypatch.setattr(web, "bot", AsyncMock())
+    from app import promo, portal_auth
+
+    monkeypatch.setattr(portal_auth, "redis", web.redis)
     await core.register(47, "buyer")
     await core.accept(47, "1")
     async with tx() as s:
         await run(
             s, "insert into squads(id,name,capacity,enabled) values('s','One',1,true)"
         )
+        await promo.manage(s, "game", 20)
         await run(s, "update tariffs set enabled=true,price=12900 where id=1")
     monkeypatch.setattr(rw, "find", AsyncMock(return_value=None))
     monkeypatch.setattr(
@@ -51,6 +55,7 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
     async def api(path, body=None, key=None):
         if body:
             assert body["payment_method_data"] == {"type": method}
+            assert body["amount"]["value"] == "103.20"
             p.update(amount=body["amount"], metadata=body["metadata"])
         return p
 
@@ -67,12 +72,15 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
         )[1]
         data = {"challenge": challenge, "pin": pin}
         assert "129.00" in (await browser.post("/shop/login", data=data)).text
+        assert (
+            "103.20" in (await browser.post("/shop/pay", data={"promo": "game"})).text
+        )
         assert "недействителен" in (await browser.post("/shop/login", data=data)).text
         assert (
             "https://example.org/pay"
             in (
                 await browser.post(
-                    "/shop/pay", data={"choice": "1:12900", "method": method}
+                    "/shop/pay", data={"choice": "1:10320", "method": method}
                 )
             ).text
         )

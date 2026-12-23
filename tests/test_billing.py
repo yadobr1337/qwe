@@ -213,7 +213,7 @@ async def test_public_telegram_demo(pool, monkeypatch):
     monkeypatch.setattr(rw, "devices", AsyncMock(return_value=[]))
     body, rows = await ui.page(12, "home", None)
     assert t.OPEN_TERMS in body and "администратору" not in body
-    assert rows[0][1] == t.accept_key("trial-open-1")
+    assert rows[0][1] == t.accept_key("trial-open-2")
     with pytest.raises(Problem):
         await core.trial(12)
     for action in (rows[0][1], "home", "sub"):
@@ -232,3 +232,81 @@ async def test_public_telegram_demo(pool, monkeypatch):
         assert not await one(s, "select 1 from payments")
         await run(s, "update users set blocked=true where id=12")
     assert (await ui.page(12, "home", None))[0] == t.BLOCKED
+
+
+async def test_discount_lifecycle(pool, monkeypatch):
+    from app import promo, ui, dashboard
+    from fakeredis.aioredis import FakeRedis
+
+    monkeypatch.setattr(ui, "redis", FakeRedis(decode_responses=True))
+    async with tx() as s:
+        await run(s, "update tariffs set stars=101 where id=1")
+        await promo.manage(s, "GAME", 25)
+        with pytest.raises(Problem):
+            await promo.manage(s, "game", 5)
+        with pytest.raises(Problem):
+            await promo.manage(s, "other", 100)
+    assert "25%" in (await ui.page(12, "applypromo:game", None))[0]
+    assert "76 ⭐" in (await ui.page(12, "calc:1:0", None))[0]
+    with pytest.raises(Problem):
+        await core.checkout(12, 1, "XTR", "stale", expected_amount=101)
+    order = await core.checkout(12, 1, "XTR", "pay1", expected_amount=76)
+    first_id = order["id"]
+    assert order["discount_amount"] == 25 and order["promo_code"] == "GAME"
+    with pytest.raises(Problem):
+        await promo.apply(12, "")
+    async with tx() as s:
+        await run(s, "update orders set status='canceled',delivery='void'")
+        assert (await promo.listing(s))[0]["uses"] == 0
+    results = await asyncio.gather(
+        *(core.checkout(12, 1, "XTR", str(i), expected_amount=76) for i in range(2)),
+        return_exceptions=True,
+    )
+    (order,) = [r for r in results if isinstance(r, dict)]
+    assert sum(isinstance(r, Problem) for r in results) == 1
+    for _ in range(2):
+        assert await payments.stars(12, order["id"], "XTR", 76, "ext1")
+    async with tx() as s:
+        stats = await dashboard.read(s, "promos", 123, "", "", 0, "")
+        assert stats[0]["uses"] == 1 and not await promo.selected(s, 12)
+    assert await payments.stars(12, first_id, "XTR", 76, "late")
+    async with tx() as s:
+        assert await one(
+            s,
+            "select 1 from orders where id=:i and delivery='void' and refund_requested_at is not null",
+            i=first_id,
+        )
+        assert (await promo.listing(s))[0]["uses"] == 1
+    with pytest.raises(Problem):
+        await promo.apply(12, "game")
+    assert (await promo.apply(13, "game"))["pct"] == 25
+    assert await payments.stars(12, order["id"], "XTR", 76, "ext1", refund=True)
+    with pytest.raises(Problem):
+        await promo.apply(12, "game")
+    async with tx() as s:
+        row = (await promo.listing(s))[0]
+        assert row["refunds"] == 1 and row["uses"] == 0
+        await promo.manage(s, "GAME", enabled=False)
+        assert not await promo.selected(s, 13)
+    with pytest.raises(Problem):
+        await promo.apply(13, "game")
+
+
+async def test_legal_draft_isolation(pool, monkeypatch):
+    from app import legal, dashboard, ui
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("BILLING_MODE", "demo")
+    monkeypatch.setenv("PUBLIC_URL", "https://example.org")
+    async with tx() as s:
+        await legal.save(s, "privacy", "private draft")
+        assert (await dashboard.read(s, "legal", 123, "", "", 0, ""))[
+            "privacy"
+        ] == "private draft"
+        with pytest.raises(HTTPException):
+            await dashboard.read(s, "legal", 12, "", "", 0, "")
+    body, buttons = await ui.page(12, "home", None)
+    assert "private draft" not in body
+    assert {"https://example.org/mini/data", "https://example.org/mini/terms"} <= set(
+        dict(buttons).values()
+    )

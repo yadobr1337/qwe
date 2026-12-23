@@ -3,7 +3,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from dateutil.relativedelta import relativedelta
 
-from . import rw
+from . import rw, promo
 from . import templates as t
 from . import yoo
 from .config import admins, demo, preview, env
@@ -332,6 +332,11 @@ async def checkout(
             traffic = tariff["traffic"]
             pd = tariff["period_days"]
             pm = tariff["period_months"] or (0 if pd else months)
+        offer = await promo.selected(s, uid, lock=True) if paid and months else None
+        before = amount
+        amount = promo.price(before, offer)
+        if amount == before:
+            offer = None
         if expected_amount is not None and expected_amount != amount:
             raise Problem("Цена изменилась. Обновите расчёт.")
         if not squad:
@@ -343,8 +348,8 @@ async def checkout(
         return await one(
             s,
             """insert into orders(id,uid,months,amount,currency,devices,traffic,squad,remote,status,renewal,email,demo,
-        trial,trial_hours,period_days,period_months,extra_devices,base_amount,addon_until,yoo_method)
-        values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo,:trial,:hours,:pd,:pm,:extra,:base,:addon,:method) returning *""",
+        trial,trial_hours,period_days,period_months,extra_devices,base_amount,addon_until,yoo_method,promo_code,discount_pct,discount_amount)
+        values(:id,:u,:m,:a,:c,:d,:t,:q,:r,:status,:renew,:email,:demo,:trial,:hours,:pd,:pm,:extra,:base,:addon,:method,:promo,:pct,:discount) returning *""",
             id=oid,
             u=uid,
             m=months,
@@ -366,6 +371,9 @@ async def checkout(
             base=base,
             addon=addon_until,
             method=yoo_method,
+            promo=offer["code"] if offer else None,
+            pct=offer["pct"] if offer else 0,
+            discount=before - amount,
         )
 
 

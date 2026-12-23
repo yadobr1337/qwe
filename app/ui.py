@@ -8,11 +8,11 @@ from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
-from . import core, payments, banners
+from . import core, payments, banners, promo
 from . import keyboards as kb
 from . import templates as t
 from .admin import handle_admin
-from .config import admins, demo, env, preview
+from .config import admins, demo, env, preview, redis
 from .db import Problem, alert, many, one, settings, tx
 from .navigation import show
 
@@ -133,8 +133,13 @@ async def _page(uid, action, msg):
                 )
             )["price"]
     privacy = (
-        [("Политика конфиденциальности", cfg["privacy_url"])]
+        [("Обработка данных", cfg["privacy_url"])]
         if t.link(cfg.get("privacy_url", ""))
+        else []
+    )
+    test_links = (
+        [("Условия тестирования", cfg["test_url"])]
+        if t.link(cfg.get("test_url", ""))
         else []
     )
     eligible = (
@@ -166,8 +171,9 @@ async def _page(uid, action, msg):
         if demo():
             return t.WELCOME + (t.OPEN_TERMS if public_test else t.TRIAL_TERMS), [
                 accept,
-                kb.HELP,
+                *test_links,
                 *privacy,
+                kb.HELP,
             ]
         return t.WELCOME + t.version_text(version), [
             (t.OFFER_LINK, cfg["offer_url"]),
@@ -176,12 +182,33 @@ async def _page(uid, action, msg):
             kb.HELP,
         ]
     op, _, arg = action.partition(":")
+    if op in ("promo", "applypromo", "clearpromo"):
+        if op == "promo":
+            async with tx() as s:
+                offer = await promo.selected(s, uid)
+        else:
+            if op == "applypromo" and not arg.strip():
+                raise Problem("Введите промокод.")
+            if op == "applypromo":
+                key = f"promo:rate:{uid}"
+                if await redis.incr(key) > 10:
+                    raise Problem("Слишком много попыток. Попробуйте через минуту.")
+                await redis.expire(key, 60)
+            offer = await promo.apply(uid, arg if op == "applypromo" else "")
+        await redis.set(f"promo:input:{uid}", "1", ex=300)
+        return t.promo_text(offer), [
+            kb.BUY,
+            *([("Убрать промокод", "clearpromo")] if offer else []),
+            kb.BACK,
+        ]
     if op == "account":
         return t.home_text(
             user, demo(), minimum, hint
         ) + f"\n\nTelegram ID · <code>{uid}</code>", [
             kb.SUB,
             kb.HISTORY,
+            (t.PROMO, "promo"),
+            *test_links,
             *privacy,
             *([(t.OFFER_LINK, cfg["offer_url"])] if t.link(cfg["offer_url"]) else []),
             kb.BACK,
@@ -254,6 +281,10 @@ async def _page(uid, action, msg):
                     "select * from tariffs where not archived and (:demo or (enabled and stars>0)) order by id",
                     demo=demo(),
                 )
+                offer = await promo.selected(s, uid)
+            if offer and not demo():
+                for tariff in tariffs:
+                    tariff["stars"] = promo.price(tariff["stars"], offer)
             text = t.TRIAL_TARIFFS if demo() else t.TARIFFS
             if t.active(user):
                 text = text.replace("<b>Тарифы</b>", "<b>Продление подписки</b>")
@@ -320,6 +351,7 @@ async def review(uid, arg, user, cfg):
             high = item["max_devices"] if unit else item["devices"]
             count = int(raw) or max(low, user["devices"] or int(cfg["devices"]))
             q = core.quote(item, "XTR", count, cfg)
+            offer = await promo.selected(s, uid)
             total, base, extra = q["amount"], q["base_amount"], q["extra_devices"]
         else:
             if not current or not unit or user["trial"]:
@@ -330,6 +362,7 @@ async def review(uid, arg, user, cfg):
                 u=uid,
             )
             item = None
+            offer = None
             low = current + 1
             high = previous["max_devices"] if previous else 1000
             count = int(raw) or low
@@ -338,8 +371,8 @@ async def review(uid, arg, user, cfg):
     if not low <= count <= high or not 1 <= total <= 10000:
         raise Problem(t.RELOAD)
     return t.price_review(
-        item, count, base, extra, total, user["expires_at"]
-    ), kb.review(pid, count, low, high, total)
+        item, count, base, extra, total, user["expires_at"], offer
+    ), kb.review(pid, count, low, high, promo.price(total, offer))
 
 
 async def acknowledge(event):
@@ -437,6 +470,43 @@ async def handle(
                 and len(payload) <= 19
             ):
                 action = "calc:" + payload[10:] + ":0"
+        key = f"promo:input:{uid}"
+        if not callback and command in ("/privacy", "/terms"):
+            if demo():
+                from . import legal
+
+                body = (
+                    legal.NOTICE
+                    if command == "/privacy"
+                    else legal.SERVICE + "\n\n" + legal.TEST
+                )
+                return await show(
+                    msg,
+                    "<b>"
+                    + (
+                        "Обработка данных"
+                        if command == "/privacy"
+                        else "Условия тестирования"
+                    )
+                    + "</b>\n\n"
+                    + body,
+                    kb.keyboard([kb.BACK]),
+                    edit=False,
+                    plain=True,
+                )
+            action = "account"
+        elif not callback and command == "/promo":
+            raw = (msg.text or "").partition(" ")[2].strip()
+            action = "applypromo:" + raw if raw else "promo"
+        elif (
+            not callback
+            and msg.text
+            and not command.startswith("/")
+            and await redis.get(key)
+        ):
+            action = "applypromo:" + msg.text.strip()
+        elif action not in ("promo", "clearpromo"):
+            await redis.delete(key)
         result = await page(uid, action, msg)
         if result is None:
             return
@@ -446,7 +516,14 @@ async def handle(
             return await show(
                 msg, t.WAIT, kb.keyboard([(t.CHECK, action)]), edit=callback, plain=True
             )
-        body, rows = t.failure(exc), [kb.HISTORY, kb.HELP, kb.BACK]
+        body, rows = (
+            t.failure(exc),
+            (
+                [(t.PROMO, "promo"), kb.BACK]
+                if action.startswith("applypromo:")
+                else [kb.HISTORY, kb.HELP, kb.BACK]
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 - avoid exposing service errors to users
         logger.warning("Cabinet error %s", type(exc).__name__)
         body, rows = t.ERROR, [kb.HELP, kb.BACK]

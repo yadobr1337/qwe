@@ -76,13 +76,23 @@ async def test_mini_account(pg, client, monkeypatch):
     await core.register(12, "tg_user")
     raw = signed()
     assert (await client.post("/mini/login", json={"data": raw})).status_code == 403
-    await core.accept(12, "trial-open-1")
+    await core.accept(12, "trial-open-2")
     client.headers["Authorization"] = (
         "Bearer "
         + (await client.post("/mini/login", json={"data": raw})).json()["token"]
     )
     monkeypatch.setattr(rw, "find", AsyncMock(return_value=None))
+    from app import promo
+
+    async with tx() as s:
+        await promo.manage(s, "testcode", 15)
+    assert (
+        await client.post("/mini/promo", json={"code": "testcode"})
+    ).status_code == 200
     data = (await client.get("/mini/account?uid=99")).json()
+    assert data["promo"]["pct"] == 15
+    assert "Обработка данных" in (await client.get("/mini/data")).text
+    assert "пинг" in (await client.get("/mini/terms")).text
     assert data["uid"] == "12" and data["hours"] == 72 and not data["active"]
     from datetime import UTC, datetime, timedelta
 

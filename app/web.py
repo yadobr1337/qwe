@@ -10,7 +10,7 @@ from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from . import yoo
+from . import yoo, promo
 from .config import bot, env, redis, demo
 from .core import checkout, quote
 from .db import Problem, alert, many, one, settings, tx
@@ -65,9 +65,24 @@ async def home():
             "Магазин 1VPN",
             "<p>Продажи пока закрыты. Оплата подписок временно недоступна.</p>",
         )
+    cfg = {}
+    if env("YOOKASSA_CONFIG_KEY"):
+        async with tx() as s:
+            cfg = await settings(s)
+    from .templates import link
+
+    documents = " · ".join(
+        f'<a href="{escape(cfg[k])}">{title}</a>'
+        for k, title in (
+            ("offer_url", "Публичная оферта"),
+            ("privacy_url", "Обработка данных"),
+        )
+        if link(cfg.get(k, ""))
+    )
     return _page(
         "Вход в магазин",
-        """<p>Сначала откройте /start в боте 1VPN и примите оферту.
+        documents
+        + """<p>Сначала откройте /start в боте 1VPN и примите оферту.
     Введите ваш числовой Telegram ID из личного кабинета.</p>
     <form method="post" action="/shop/code"><label>Telegram ID
     <input required name="uid" inputmode="numeric" pattern="[1-9][0-9]{0,15}"></label>
@@ -124,8 +139,13 @@ async def login(request: Request):
         return _page("Код недействителен", "<p>Проверьте код или запросите новый.</p>")
     sid = secrets.token_urlsafe(32)
     await redis.set("shop:session:" + sid, uid, ex=900)
+    return await catalog(int(uid), sid, True)
+
+
+async def catalog(uid, sid, fresh=False):
     async with tx() as s:
         cfg = await settings(s)
+        offer = await promo.selected(s, uid)
         tariffs = await many(
             s,
             """select t.*,u.devices individual from tariffs t cross join users u
@@ -153,7 +173,8 @@ async def login(request: Request):
         for t in tariffs:
             devices = t["individual"] or int(cfg["devices"]) or t["devices"]
             try:
-                price = quote(t, "RUB", devices, cfg)["amount"]
+                original = quote(t, "RUB", devices, cfg)["amount"]
+                price = promo.price(original, offer)
             except Problem:
                 continue
             period = (
@@ -164,7 +185,17 @@ async def login(request: Request):
             content += f"""<button name="choice" value="{t["id"]}:{price}">{period} · {devices} устр. · {price / 100:.2f} ₽</button>"""
         if 'name="choice"' not in content:
             content = "<p>Пока нет доступных тарифов.</p>"
-    response = _page("Ваша подписка", content + "</form>")
+    promo_form = ""
+    if not pending:
+        promo_form = '<form method="post" action="/shop/pay">'
+        if offer:
+            promo_form += f'<p>Промокод <strong>{escape(offer["code"])} · −{offer["pct"]}%</strong>. Скидка учтена в цене.</p><button name="remove" value="1">Убрать промокод</button>'
+        else:
+            promo_form += '<label>Промокод<input name="promo" required maxlength="24"></label><button>Применить к подписке</button>'
+        promo_form += "</form>"
+    response = _page("Ваша подписка", promo_form + content + "</form>")
+    if not fresh:
+        return response
     response.set_cookie(
         "__Host-1vpn", sid, max_age=900, secure=True, httponly=True, samesite="lax"
     )
@@ -187,6 +218,12 @@ async def pay(request: Request):
     if not store.ready or store.test and env("YOOKASSA_CONFIG_KEY"):
         return _page("Оплата недоступна", "<p>Попробуйте позже.</p>")
     try:
+        if "promo" in form or form.get("remove") == "1":
+            from .portal_auth import limit
+
+            await limit(f"shop:promo:{uid}", 10)
+            await promo.apply(uid, form.get("promo", ""))
+            return await catalog(uid, sid)
         if form.get("resume") == "1":
             async with tx() as s:
                 cfg = await settings(s)
@@ -248,6 +285,11 @@ async def pay(request: Request):
         )
     if not url:
         return await result(request)
+    discount = (
+        f"<p>Промокод {escape(order['promo_code'])} · −{order['discount_pct']}% · экономия {order['discount_amount'] / 100:.2f} ₽</p>"
+        if order.get("promo_code")
+        else ""
+    )
     label = yoo.METHODS.get(order["yoo_method"], "ЮKassa")
     period = (
         f"{order['period_days']} дн."
@@ -256,7 +298,7 @@ async def pay(request: Request):
     )
     return _page(
         "Проверьте заказ",
-        f"""<p>Подписка · {period} · Устройств — {order["devices"]}</p><p>Способ оплаты · <strong>{label}</strong></p>
+        f"""<p>Подписка · {period} · Устройств — {order["devices"]}</p>{discount}<p>Способ оплаты · <strong>{label}</strong></p>
          <a class="pay" rel="noreferrer" href="{escape(url)}">Оплатить {order["amount"] / 100:.2f} ₽ в ЮKassa</a>""",
     )
 

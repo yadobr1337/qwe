@@ -112,10 +112,14 @@ function home(){
  return hero()+(a.active?'<div class="stats"><button class="tile card" data-act="devices">'+icon('devices')+'<small>Устройства</small><b>'+a.devices.length+' из '+(a.limit||'∞')+'</b></button><div class="tile card">'+icon('chart')+'<small>Трафик</small><b class="'+(a.traffic?'':'zero')+'">'+esc(used)+'</b></div></div>':a.hours?'<section class="row"><span class="circle">'+icon('shield')+'</span><div><h2>Подписка</h2><p>Пока нет активной подписки</p></div></section>':'')+
  '<section class="list">'+(a.active?row('copy','copy','Скопировать ссылку')+row('qr','qr','QR-код подписки'):'')+row('guide','book','Как подключить VPN','Инструкция для Happ')+row('history','clock','История покупок')+'</section>'+ (a.demo?'<p class="small">Тестовый режим · списаний нет</p>':'')
 }
+function promoBlock(){
+ const p=data.promo;
+ return '<section class="stack"><h2>Промокод</h2>'+(p?'<p>'+esc(p.code)+' · −'+p.pct+'% на следующую подписку</p>'+button('dropPromo','Убрать промокод','','secondary'):button('promo','Ввести промокод','gift','secondary'))+'</section>'
+}
 function plans(){
  const a=data;
- return '<h1>Тарифы</h1>'+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
- (a.plans.length?a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+p.stars+' ⭐</strong>'+(selected===p.id?icon('check'):'')+'</button>').join(''):'')+
+ return '<h1>Тарифы</h1>'+promoBlock()+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
+ (a.plans.length?a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+(p.original>p.stars?'<s>'+p.original+'</s> ':'')+p.stars+' ⭐</strong>'+(selected===p.id?icon('check'):'')+'</button>').join(''):'')+
  (a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Продажи приостановлены</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Платные тарифы временно недоступны.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
 }
 function devices(){
@@ -126,7 +130,7 @@ function devices(){
  (n?'<p class="tag">Удалите подписку в клиенте на старом устройстве, иначе оно может появиться снова.</p>':'')
 }
 function account(){
- return '<h1>Аккаунт</h1><section class="row"><span class="circle">'+icon('account')+'</span><div><h2>'+esc(data.username?'@'+data.username:'Telegram')+'</h2><p>ID '+esc(data.uid)+'</p></div></section><section class="list">'+row('history','clock','История покупок')+row('guide','book','Инструкция')+row('support','help','Помощь')+(data.links.privacy_url?row('privacy_url','shield','Конфиденциальность'):'')+(data.links.offer_url?row('offer_url','book','Условия'):'')+'</section>'+button('exit','Вернуться в бот','','secondary')
+ return '<h1>Аккаунт</h1><section class="row"><span class="circle">'+icon('account')+'</span><div><h2>'+esc(data.username?'@'+data.username:'Telegram')+'</h2><p>ID '+esc(data.uid)+'</p></div></section><section class="list">'+row('promo','gift','Промокод')+row('history','clock','История покупок')+row('guide','book','Инструкция')+row('support','help','Помощь')+(data.links.test_url?row('test_url','book','Условия тестирования'):'')+(data.links.privacy_url?row('privacy_url','shield','Конфиденциальность'):'')+(data.links.offer_url?row('offer_url','book','Условия'):'')+'</section>'+button('exit','Вернуться в бот','','secondary')
 }
 function openLink(url){
  if(tg()&&url.startsWith('https://t.me/'))tg().openTelegramLink(url);
@@ -150,6 +154,12 @@ async function handle(act){
   dlg.close();await refresh();navigate(a==='activate'?'home':'devices');toast(a==='activate'?'Пробный доступ активирован':'Устройство отвязано');return;
  }
  if(a==='remove')return modal('Отвязать '+data.devices[id].name+'?','<p>Освободится одно место. Чтобы устройство не подключилось снова, удалите на нём подписку.</p>'+button('unlink:'+id,'Отвязать','remove','red')+button('close','Отмена','','secondary'));
+ if(a==='promo')return modal('Промокод','<p>Один раз на аккаунт. На отдельную покупку устройств скидка не действует.</p><input class="promoCode" aria-label="Промокод" maxlength="24" placeholder="Введите код" autocomplete="off">'+button('setPromo','Применить')+(data.promo?button('dropPromo','Убрать '+esc(data.promo.code),'','secondary'):''));
+ if(a==='setPromo'||a==='dropPromo'){
+ const code=a==='dropPromo'?'':dlg.querySelector('.promoCode').value.trim();
+ if(a==='setPromo'&&!code)return toast('Введите промокод');
+ await request('promo',{code});dlg.close();await refresh();navigate('plans');toast(code?'Промокод применён':'Промокод убран');return;
+ }
  if(a==='plan'){selected=Number(id);render();return}
  if(a==='purchase'&&!data.demo)return start('mini_plan_'+selected);
  if(a==='slot'&&data.slot)return start('mini_slot');

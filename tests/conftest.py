@@ -21,7 +21,7 @@ async def pg():
     async with tx() as s:
         await run(
             s,
-            "truncate yoo_store,users,tariffs,squads,settings,audit,broadcasts,notifications,telegram_updates cascade",
+            "truncate promos,legal_drafts,yoo_store,users,tariffs,squads,settings,audit,broadcasts,notifications,telegram_updates cascade",
         )
         await run(s, "insert into tariffs(id) values(1),(3),(12)")
     yield

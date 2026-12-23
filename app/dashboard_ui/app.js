@@ -1,8 +1,8 @@
 "use strict";
 const $=s=>document.querySelector(s), view=$('#view'), dialog=$('dialog');
 let user, page='overview', filter={}, timer, serial=0;
-const pages={overview:'Обзор',users:'Пользователи',jobs:'Начисление дней',payments:'Платежи',tariffs:'Тарифы',squads:'Сквады',broadcasts:'Рассылки',settings:'Настройки',log:'Журнал'};
-const paths=['M3 20V4m0 16h18M7 15l4-6 4 3 6-8','M4 20a8 7 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0','M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-8 3v5m-3-2.5h6','M2 5h20v14H2zM2 10h20M6 15h3','M3 4h10l9 9-9 9L3 12zM8 8h1','M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1','M2 10L22 3l-6 18-6-7-8-4m8 4L22 3','M3 7h5m5 0h8M3 17h10m5 0h3M8 4h5v6H8zM13 14h5v6h-5z','M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4'];
+const pages={overview:'Обзор',users:'Пользователи',jobs:'Начисление дней',payments:'Платежи',tariffs:'Тарифы',promos:'Промокоды',legal:'Документы',squads:'Сквады',broadcasts:'Рассылки',settings:'Настройки',log:'Журнал'};
+const paths=['M3 20V4m0 16h18M7 15l4-6 4 3 6-8','M4 20a8 7 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0','M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-8 3v5m-3-2.5h6','M2 5h20v14H2zM2 10h20M6 15h3','M3 4h10l9 9-9 9L3 12zM8 8h1','M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM9 15l6-6M9 9h1m4 6h1','M5 3h10l4 4v14H5zM9 11h6m-6 4h6','M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1','M2 10L22 3l-6 18-6-7-8-4m8 4L22 3','M3 7h5m5 0h8M3 17h10m5 0h3M8 4h5v6H8zM13 14h5v6h-5z','M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4'];
 const states={active:'Активные',trial:'Пробные',blocked:'Заблокированы',expired:'Истекли',paid:'Оплачен',pending:'Ожидает',refunded:'Возврат',canceled:'Отмена',running:'Отправка',done:'Готово',draft:'Черновик',waiting:'Ожидает выдачи',void:'Отменён',planned:'Запланирован',ACTIVE:'Активна',EXPIRED:'Истекла',DISABLED:'Отключена',LIMITED:'Лимит',all:'Все',MANUAL:'Ручная выдача'};
 const esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;");
 const state=x=>esc(Object.hasOwn(states,x)?states[x]:x);
@@ -113,7 +113,14 @@ function settings(d){
  return yooForm(d.yoo)+section('Права доступа',Object.entries(d.roles).map(([u,r])=>form('role',hid('uid',u)+sel('role',u,{owner:'Владелец',editor:'Оператор · синхронизация, лимиты и перенос',viewer:'Только просмотр'},r))).join(''))+
  section('Параметры',Object.entries(d.cfg).map(([k,v])=>form('setting',hid('key',k)+(['paused','maintenance','trial_enabled','reminders'].includes(k)?yn('value',labels[k],v):input('value',labels[k]||'Приложение · '+labels[k.replace('_app','')],v)))).join(''))
 }
-const render={overview,card:profile,jobs,broadcasts,settings,log,
+function promos(rows){
+ return section('Новый промокод','<p>Один раз на аккаунт при покупке или продлении подписки. Только один код на заказ. Отключение не меняет уже выставленные счета.</p>'+form('promo','<label>Код<input name="code" required pattern="[a-zA-Z0-9_\\-]{3,24}" maxlength="24" placeholder="Латиница, цифры, дефис, _"></label><label>Скидка, %<input name="pct" type="number" min="1" max="99" required></label>','Создать промокод','primary'))+
+ section('Покупки со скидкой','<p>В покупках учитываются оплаченные заказы. Полные возвраты показаны отдельно.</p>'+table('Код|Скидка|Покупки|Возвраты|Статус|Действие',rows.map(r=>[esc(r.code),r.pct+'%',r.uses,r.refunds,r.enabled?'Активен':'Отключён',form('togglepromo',hid('code',r.code)+hid('enabled',r.enabled?0:1),r.enabled?'Отключить':'Включить')])));
+}
+function legal(d){
+ return '<p>Черновики видны только владельцу. Сохранение не публикует документы. Перед публикацией проверьте реквизиты, контакты, сроки хранения и передачу данных. Действующие условия теста и уведомление об обработке данных открываются в боте.</p>'+Object.entries(d).map(([k,v])=>section(k==='offer'?'Публичная оферта':'Политика обработки персональных данных',form('legal',hid('kind',k)+'<label>Черновик<textarea rows="17" name="body" required maxlength="10000">'+esc(v)+'</textarea></label>','Сохранить черновик'))).join('');
+}
+const render={promos,legal,overview,card:profile,jobs,broadcasts,settings,log,
  users:rows=>listFilters(false)+table('Telegram ID|Имя|Статус|Регистрация|Окончание',rows.map(r=>[card(r.id),esc(r.username),r.blocked?'Заблокирован':r.trial?'Пробная · '+state(r.status):state(r.status),dt(r.created_at),dt(r.expires_at)])),
  payments:rows=>listFilters(true)+'<a href="/admin/api/csv?'+esc(new URLSearchParams({...filter,offset:0}))+'">Выгрузить CSV ↓</a>'+orders(rows),
  squads:rows=>form('refresh','','Обновить список сквадов','primary')+'<p>Создайте сквад в Remnawave, обновите список и задайте лимит. Меньшее число означает более высокий приоритет.</p>'+squadList(rows,true),
@@ -124,7 +131,7 @@ async function load(){
  const d=await api('/admin/api/'+page+'?'+new URLSearchParams(filter));
  if(id!==serial)return;
  const html=render[page](d);
- view.innerHTML=html+(['users','log','payments'].includes(page)?'<footer>'+(filter.offset?'<button data-offset="-50">‹ Назад</button>':'')+(d.length===50?'<button data-offset="50">Далее ›</button>':'')+'</footer>':'');
+ view.innerHTML=html+(['users','log','payments','promos'].includes(page)?'<footer>'+(filter.offset?'<button data-offset="-50">‹ Назад</button>':'')+(d.length===50?'<button data-offset="50">Далее ›</button>':'')+'</footer>':'');
  }catch(e){if(id===serial)view.textContent=e.message}
 }
 function route(){
@@ -162,6 +169,9 @@ view.onsubmit=async e=>{
  if(a==='filter'){filter=d;return load()}
  button.disabled=true;
  try{
+ if(a==='legal'){
+ await api('/admin/api/legal',d);toast('Черновик сохранён. Публикации нет.');return
+ }
  if(a==='yookassa'){
  if(!await confirmAction('Проверить данные в ЮKassa и сохранить настройки магазина?'))return;
  await api('/admin/api/yookassa',d);f.reset();toast('Данные магазина проверены и сохранены');await load();return

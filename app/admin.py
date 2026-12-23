@@ -12,7 +12,7 @@ from aiogram.types import (
     Message,
 )
 
-from . import core, reports
+from . import core, reports, promo
 from . import keyboards as kb
 from . import templates as t
 from .config import admins, redis
@@ -130,6 +130,12 @@ class Panel:
 
     async def submit(self, action, value):
         name, _, key = action.partition(":")
+        if name == "promo":
+            code, pct = value.split()
+            async with tx() as s:
+                name = await promo.manage(s, code, pct)
+                await audit(s, self.uid, f"Промокод {name} · {pct}%")
+            return await self.dispatch("promos:0")
         if name == "find":
             async with tx() as s:
                 rows = await many(
@@ -322,6 +328,38 @@ class Panel:
             async with tx() as s:
                 rows = await reports.statistics(s, "1")
             return await self.show(t.dashboard(rows), MENU, None)
+        if op == "legal":
+            from . import legal
+
+            kind, raw = arg.split(":")
+            start = integer(raw, 0)
+            async with tx() as s:
+                text = (await legal.drafts(s))[kind]
+            buttons = []
+            if start:
+                buttons.append(("‹ Назад", f"legal:{kind}:{max(0, start - 700)}"))
+            if start + 700 < len(text):
+                buttons.append(("Далее ›", f"legal:{kind}:{start + 700}"))
+            return await self.show(
+                "<b>Черновик · "
+                + legal.TITLES[kind]
+                + "</b>\n\n"
+                + escape(text[start : start + 700]),
+                buttons,
+                "settings",
+            )
+        if op in ("promos", "togglepromo"):
+            async with tx() as s:
+                start = 0
+                if op == "togglepromo":
+                    code, flag = arg.split(":")
+                    await promo.manage(s, code, enabled=bool(integer(flag, 0, 1)))
+                else:
+                    start = integer(arg, 0)
+                rows = await promo.listing(s, 9, start)
+            return await self.show(
+                t.promo_admin(rows[:8]), kb.promos(rows, start), "tariffs"
+            )
         if op == "ask":
             return await self.prompt(arg)
         if op in ("stats", "statcsv"):

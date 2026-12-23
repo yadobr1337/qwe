@@ -133,12 +133,41 @@ async def _bind(s, o, pid, url=None):
 
 async def _paid(s, o):
     if o["status"] in ("pending", "canceled"):
+        duplicate = False
+        if o.get("promo_code"):
+            # A canceled invoice may settle after a replacement payment.
+            await run(
+                s, "select pg_advisory_xact_lock(cast(:u as bigint))", u=-o["uid"]
+            )
+            duplicate = bool(
+                await one(
+                    s,
+                    """select 1 from orders where uid=:u and promo_code=:code
+                and status in ('paid','refunded') and id<>:oid""",
+                    u=o["uid"],
+                    code=o["promo_code"],
+                    oid=o["id"],
+                )
+            )
         await run(
             s,
             """update orders set status='paid',paid_at=now(),delivery='waiting',
                     squad=case when reserve_until<=clock_timestamp() and not renewal then null else squad end,retry_at=now() where id=:oid""",
             oid=o["id"],
         )
+        if duplicate:
+            await run(
+                s,
+                "update orders set delivery='void',refund_requested_at=now() where id=:oid",
+                oid=o["id"],
+            )
+            await alert(
+                s,
+                "promo-replay:" + o["id"],
+                f"Повторная оплата с промокодом. Заказ {o['id']} поставлен в очередь возврата.",
+            )
+            o["status"] = "paid"
+            return
         await alert(
             s,
             "paid:" + o["id"],
@@ -200,6 +229,15 @@ async def stars(uid, payload, currency, amount, charge=None, refund=False):
                 not refund
                 and o["fresh"]
                 and o["status"] == "pending"
+                and (
+                    not o.get("promo_code")
+                    or not await one(
+                        s,
+                        "select 1 from orders where uid=:u and promo_code=:code and status in ('paid','refunded')",
+                        u=uid,
+                        code=o["promo_code"],
+                    )
+                )
                 and cfg["maintenance"] == "0"
                 and cfg["paused"] == "0"
                 and await one(

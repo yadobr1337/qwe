@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import core, portal, portal_auth, rw, templates as t
+from . import core, promo, portal, portal_auth, rw, templates as t
 from .config import admins, bot, demo, env, redis
 from .db import many, one, settings, tx
 
@@ -133,6 +133,7 @@ async def account(request: Request):
     )
     plans = []
     async with tx() as s:
+        offer = await promo.selected(s, uid)
         rows = await many(
             s,
             """select * from tariffs where enabled and not archived and stars between 1 and 10000 order by period_months*30+period_days,id""",
@@ -148,7 +149,13 @@ async def account(request: Request):
         except core.Problem:
             continue
         plans.append(
-            dict(id=row["id"], term=t.term(row), devices=count, stars=q["amount"])
+            dict(
+                id=row["id"],
+                term=t.term(row),
+                devices=count,
+                stars=promo.price(q["amount"], offer),
+                original=q["amount"],
+            )
         )
     url = sub.get("url") or ""
     return dict(
@@ -162,6 +169,7 @@ async def account(request: Request):
         trial=sub.get("trial", False),
         hours=trial,
         plans=plans,
+        promo=offer,
         demo=demo(),
         paused=paused,
         slot=bool(
@@ -187,6 +195,7 @@ async def account(request: Request):
             for k in (
                 "support",
                 "privacy_url",
+                "test_url",
                 "offer_url",
                 "ios",
                 "android",
@@ -248,3 +257,31 @@ async def qr(request: Request):
     out = io.BytesIO()
     qrcode.make(sub["url"]).save(out, format="PNG")
     return {"image": base64.b64encode(out.getvalue()).decode("ascii")}
+
+
+class PromoInput(BaseModel):
+    code: str = Field(max_length=24)
+
+
+@router.post("/promo")
+async def use_promo(request: Request, data: PromoInput):
+    uid, _, _ = await owner(request)
+    await portal_auth.limit(f"mini:promo:{uid}", 10)
+    try:
+        return {"promo": await promo.apply(uid, data.code)}
+    except core.Problem as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/data")
+async def public_data():
+    from . import legal
+
+    return legal.page("Обработка данных", legal.NOTICE)
+
+
+@router.get("/terms")
+async def public_terms():
+    from . import legal
+
+    return legal.page("Условия тестирования", legal.SERVICE + "\n\n" + legal.TEST)

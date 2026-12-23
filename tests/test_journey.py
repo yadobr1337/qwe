@@ -13,6 +13,9 @@ async def test_stars_journey(pg, monkeypatch):
     chat = {"type": "private", "id": 442}
     monkeypatch.setenv("TELEGRAM_SECRET", "s" * 48)
     monkeypatch.setattr(main, "redis", FakeRedis(decode_responses=True))
+    from app import ui
+
+    monkeypatch.setattr(ui, "redis", main.redis)
     outgoing = []
 
     async def record(self, method, **kwargs):

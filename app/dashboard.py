@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from . import admin, core, day_jobs, payments, reports, rw
-from . import yoo
+from . import yoo, legal, promo
 from .config import admins, demo, env, bot
 from .db import Problem, many, one, run, settings, tx
 from .portal_auth import admin_uid
@@ -139,6 +139,12 @@ KEYS = [
 
 
 async def read(s, page, actor, q, status, offset, sort):
+    if page in ("promos", "legal"):
+        if await role(s, actor) != "owner":
+            raise HTTPException(403, "Только для владельца.")
+        if page == "legal":
+            return await legal.drafts(s)
+        return await promo.listing(s, 50, offset)
     if page == "overview":
         return await overview(s, status or "1")
     if page == "squads":
@@ -555,6 +561,20 @@ async def write(action: str, request: Request, uid: int = Depends(admin_uid)):
                 not in ("refresh", "sync", "limit", "move", "check", "devices")
             ):
                 raise HTTPException(403, "Недостаточно прав.")
+            if action == "legal":
+                await legal.save(s, d["kind"], d["body"])
+                await admin.audit(s, uid, "Черновик · " + legal.TITLES[d["kind"]])
+                return {"ok": True}
+            if action in ("promo", "togglepromo"):
+                if action == "promo":
+                    code = await promo.manage(s, d["code"], d["pct"])
+                    note = d["pct"] + "%"
+                else:
+                    active = bool(integer(d["enabled"], 0, 1))
+                    code = await promo.manage(s, d["code"], enabled=active)
+                    note = "включён" if active else "выключен"
+                await admin.audit(s, uid, f"Веб · промокод {code} · {note}")
+                return {"ok": True}
             if action == "yookassa":
                 await yoo.save(s, d)
                 await admin.audit(s, uid, "Веб · настройки ЮKassa")

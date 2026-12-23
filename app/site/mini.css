@@ -92,3 +92,6 @@ input{width:100%;background:#070e20;padding:14px;border:1px solid var(--line);bo
 
 
 .tile .zero{font-size:14px;line-height:1.55}.hero .badge{max-width:65%}body[aria-busy] #refresh svg{animation:turn 1.2s linear infinite}
+
+
+.promoCode{box-sizing:border-box;width:100%;padding:15px;border-radius:14px;border:1px solid #3259e8;background:#101b32;color:white;font:inherit;text-transform:uppercase}.plan s{font-size:.75em;opacity:.65}
