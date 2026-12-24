@@ -148,14 +148,92 @@ async def test_shop_buttons(pg, client, monkeypatch):
         await run(s, "update tariffs set enabled=true,price=10000,stars=0 where id=1")
     login = await client.post("/mini/login", json={"data": signed()})
     client.headers["Authorization"] = "Bearer " + login.json()["token"]
-    url = "https://example.org/shop"
+    url = "https://example.org/mini?tab=plans"
     account = (await client.get("/mini/account")).json()
-    assert account["shop"] == url and not account["plans"]
+    assert account["widget"] and account["plans"][0]["amount"] == 10000
     rows = (await ui.page(12, "home", None))[1]
-    assert (templates.SHOP_PAY, url) in rows
+    assert (templates.SHOP_PAY, "mini:plans") in rows
     assert any(
-        b.url == url for row in keyboards.keyboard(rows).inline_keyboard for b in row
+        b.web_app and b.web_app.url == url
+        for row in keyboards.keyboard(rows).inline_keyboard
+        for b in row
     )
     monkeypatch.setenv("SHOP_ORDER_TERMS", "0")
-    assert (await client.get("/mini/account")).json()["shop"] is None
-    assert url not in dict((await ui.page(12, "home", None))[1]).values()
+    assert not (await client.get("/mini/account")).json()["widget"]
+    assert "mini:plans" not in dict((await ui.page(12, "home", None))[1]).values()
+    monkeypatch.setenv("SHOP_ORDER_TERMS", "1")
+    from app import payments, promo
+    from app.db import one
+    from datetime import UTC, datetime, timedelta
+
+    monkeypatch.setattr(payments, "redis", mini.redis)
+    async with tx() as s:
+        await run(
+            s, "insert into squads(id,name,capacity,enabled) values('s','One',10,true)"
+        )
+        await run(
+            s, "update tariffs set devices=1,max_devices=5,extra_price=6000 where id=1"
+        )
+        await promo.manage(s, "GAME", 20)
+    await promo.apply(12, "GAME")
+    remote = {
+        "telegramId": 12,
+        "uuid": "r",
+        "hwidDeviceLimit": 3,
+        "activeInternalSquads": [{"uuid": "s"}],
+        "status": "ACTIVE",
+        "expireAt": (datetime.now(UTC) + timedelta(days=2)).isoformat(),
+        "userTraffic": {"usedTrafficBytes": 0},
+        "subscriptionUrl": "https://example.org/sub",
+    }
+    monkeypatch.setattr(rw, "find", AsyncMock(return_value=remote))
+    monkeypatch.setattr(rw, "devices", AsyncMock(return_value=[]))
+    plans = (await client.get("/mini/account")).json()["plans"]
+    assert plans[0]["amount"] == 17600
+    page = await mini.portal.panel(12, mini.core.sync(12))
+    assert page["devices"] == 3
+    from app import web
+
+    assert "176.00" in (await web.catalog(12, "")).body.decode()
+    review = (await client.post("/mini/review", json={"tariff": 1, "uid": 99})).json()
+    assert review["amount"] == 17600 and review["devices"] == 3
+    data = {"nonce": review["nonce"], "accept": False}
+    assert (await client.post("/mini/pay", json=data)).status_code == 409
+    data["accept"] = True
+    async with tx() as s:
+        await run(s, "update tariffs set price=20000 where id=1")
+    assert (await client.post("/mini/pay", json=data)).status_code == 409
+    async with tx() as s:
+        assert not await one(s, "select 1 from orders")
+        await run(s, "update tariffs set price=10000 where id=1")
+    p = {
+        "id": "ext",
+        "test": False,
+        "paid": False,
+        "status": "pending",
+        "recipient": {"account_id": "test"},
+        "confirmation": {"type": "embedded", "confirmation_token": "ct-test"},
+    }
+
+    async def api(path, body=None, key=None):
+        if body:
+            assert (
+                body["confirmation"] == {"type": "embedded"}
+                and "payment_method_data" not in body
+            )
+            assert body["amount"]["value"] == "176.00"
+            p.update(amount=body["amount"], metadata=body["metadata"])
+        return p
+
+    monkeypatch.setattr(payments, "_api", api)
+    res = await client.post("/mini/pay", json=data)
+    assert res.status_code == 200, res.text
+    result = res.json()
+    assert result["confirmation_token"] == "ct-test"
+    assert (await client.post("/mini/pay", json=data)).status_code == 409
+    assert (await client.post("/mini/payment/wrong")).status_code == 404
+    path = "/mini/payment/" + result["id"]
+    assert (await client.post(path)).json()["confirmation_token"] == "ct-test"
+    p.update(status="succeeded", paid=True)
+    state = (await client.post(path)).json()
+    assert state["status"] == "paid" and not state["confirmation_token"]

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 from . import yoo, promo
 from .config import bot, env, redis, demo
-from .core import checkout, quote
+from .core import checkout, quote, plan_limit
 from .db import Problem, alert, many, one, settings, tx
 from .payments import check
 
@@ -172,7 +172,7 @@ async def catalog(uid, sid, fresh=False, selection=None, error=""):
         offer = await promo.selected(s, uid)
         tariffs = await many(
             s,
-            """select t.*,u.devices individual from tariffs t cross join users u
+            """select t.*,u.devices individual,sub.devices current_devices from tariffs t cross join users u left join subscriptions sub on sub.uid=u.id and sub.expires_at>now() and sub.status='ACTIVE'
             where u.id=:uid and t.enabled and not t.archived and t.price>0 order by t.id""",
             uid=int(uid),
         )
@@ -191,7 +191,7 @@ async def catalog(uid, sid, fresh=False, selection=None, error=""):
         plans = []
         selected = selection.get("choice", "").split(":")[0]
         for t in tariffs:
-            devices = t["individual"] or int(cfg["devices"]) or t["devices"]
+            devices = plan_limit(t, t["individual"], cfg, t["current_devices"])
             try:
                 original = quote(t, "RUB", devices, cfg)["amount"]
                 price = promo.price(original, offer)
@@ -240,6 +240,7 @@ async def review_page(terms, sid, choice, email):
     from .templates import data_size
 
     token = secrets.token_urlsafe(32)
+    choice = f"{terms['tariff']}:{terms['amount']}"
     payload = dict(choice=choice, method=terms["method"], email=email or "")
     await redis.set(f"shop:review:{sid}:{token}", json.dumps([terms, payload]), ex=600)
     period = f"{terms['days']} дн." if terms["days"] else f"{terms['months']} мес."
@@ -364,7 +365,7 @@ async def pay(request: Request):
                 "RUB",
                 sid,
                 email,
-                expected_amount=price,
+                expected_amount=None if review else price,
                 yoo_method=method,
                 review=review,
                 confirmed_terms=confirmed,

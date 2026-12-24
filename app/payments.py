@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import yoo
-from .config import env, demo
+from .config import env, demo, redis
 from .db import Problem, alert, many, notify, one, run, settings, tx
 
 
@@ -84,7 +84,9 @@ def _body(o, store=None):
         "metadata": {"order_id": o["id"]},
         "confirmation": {"type": "redirect", "return_url": origin + "/shop/return"},
     }
-    if o.get("yoo_method"):
+    if o.get("widget"):
+        body["confirmation"] = {"type": "embedded"}
+    elif o.get("yoo_method"):
         _require(o["yoo_method"] in store.methods)
         body["payment_method_data"] = {"type": o["yoo_method"]}
     if store.receipts:
@@ -375,7 +377,7 @@ async def check(order_id):
     async with tx() as s:
         o = await one(
             s,
-            """select o.*,p.id pid,o.created_at>now()-interval '23 hours' as recent
+            """select o.*,p.id pid,exists(select 1 from consents c where c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini') widget,o.created_at>now()-interval '23 hours' as recent
              from orders o left join payments p on p.order_id=o.id where o.id=:oid for update of o""",
             oid=order_id,
         )
@@ -399,7 +401,13 @@ async def check(order_id):
     else:
         _require(o["status"] == "pending")
         p = await _api("payments", _body(o, await yoo.current()), order_id)
-    return await _apply(p, o["pid"] or _id(p.get("id")), order_id)
+    url = await _apply(p, o["pid"] or _id(p.get("id")), order_id)
+    if o["widget"]:
+        token = (p.get("confirmation") or {}).get("confirmation_token")
+        if token and p["status"] == "pending" and not o["pid"]:
+            await redis.set("widget:" + str(order_id), token, ex=600)
+        return None
+    return url
 
 
 async def capacity_refund():

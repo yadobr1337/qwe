@@ -143,8 +143,13 @@ def keyboard(rows, *, admin_grid=False, broadcast=False):
     for i, (label, value) in enumerate(rows):
         url = t.link(value)
         args = {"url": value} if url else {"callback_data": value}
-        if not broadcast and value == "mini:open":
-            args = {"web_app": WebAppInfo(url=env("PUBLIC_URL").rstrip("/") + "/mini")}
+        if not broadcast and value in ("mini:open", "mini:plans"):
+            args = {
+                "web_app": WebAppInfo(
+                    url=env("PUBLIC_URL").rstrip("/")
+                    + ("/mini?tab=plans" if value == "mini:plans" else "/mini")
+                )
+            }
         if not broadcast and label in (t.COPY, t.IMPORT) and url and len(value) <= 256:
             args = {"copy_text": CopyTextButton(text=value)}
         danger = value.startswith(("unlink:", "confirm:", "a:block:", "b:stop:")) or (

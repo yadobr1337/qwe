@@ -120,7 +120,7 @@ async def page(uid, action, msg):
         rows = []
         for label, value in result[1]:
             if value == "buy" and shop:
-                rows.append((t.SHOP_PAY, shop))
+                rows.append((t.SHOP_PAY, "mini:plans"))
             if stars or value not in ("buy", "slot"):
                 rows.append((label, value))
         return result[0], rows

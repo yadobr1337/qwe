@@ -26,7 +26,7 @@ const days=v=>forms(v,{one:'день',few:'дня',many:'дней'}),hours=v=>fo
 const places=v=>forms(v,{one:'устройство',few:'устройства',many:'устройств'});
 const span=h=>h%24?hours(h):days(h/24);
 const date=d=>new Date(d).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'Europe/Moscow'}).replace(/ г\.$/,'');
-let data,token='',tab='home',selected=0,busy=false,timer;
+let data,token='',tab=new URLSearchParams(location.search).get('tab')==='plans'?'plans':'home',selected=0,busy=false,timer;
 const launch=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData')||window.Telegram?.WebApp?.initData;
 const tg=()=>window.Telegram?.WebApp;
 function setup(){
@@ -84,6 +84,7 @@ async function refresh(){
 }
 function navigate(name){$('#toast').hidden=true;tab=name;render();window.scrollTo(0,0)}
 function render(){
+ releaseWidget();
  nav.innerHTML=Object.entries(tabs).map(([k,v])=>'<button data-act="'+k+'" '+(tab===k?'aria-current="page"':'')+'>'+icon(k)+v+'</button>').join('');
  view.innerHTML=({home,plans,devices,account})[tab]();
  updateBack();
@@ -116,11 +117,65 @@ function promoBlock(){
  const p=data.promo;
  return '<section class="stack"><h2>Промокод</h2>'+(p?'<p>'+esc(p.code)+' · −'+p.pct+'% на следующую подписку</p>'+button('dropPromo','Убрать промокод','','secondary'):button('promo','Ввести промокод','gift','secondary'))+'</section>'
 }
+function rub(n){return (n/100).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽'}
 function plans(){
- const a=data;
- return '<h1>Тарифы</h1>'+promoBlock()+(a.shop?button('shop','Оплатить через ЮKassa','arrow')+'<p class="tag">СБП или карта в браузере · Вход по коду из бота<br>Ваш Telegram ID · '+esc(a.uid)+'</p>':'')+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
- (a.plans.length?a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+(p.original>p.stars?'<s>'+p.original+'</s> ':'')+p.stars+' ⭐</strong>'+(selected===p.id?icon('check'):'')+'</button>').join(''):'')+
- (a.shop&&!a.plans.length?'':a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Ваш доступ</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Здесь можно проверить подписку и управлять устройствами.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
+ const a=data,price=n=>a.widget?rub(n):n+' ⭐';
+ const list=a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+(p.original>p.amount?'<s>'+price(p.original)+'</s> ':'')+price(p.amount)+'</strong>'+(selected===p.id?icon('check'):'')+'</button>').join('');
+ const trial=a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'';
+ let pay='';
+ if(a.pending)pay=button('resumePay','Продолжить оплату','arrow');
+ else if(a.paused||a.demo||!a.plans.length)pay='<p class="tag">'+(a.demo?'Тестовый режим · списаний нет.':'Платные тарифы сейчас недоступны.')+'</p>';
+ else if(a.widget)pay=(a.receipts?'<input id="receipt" type="email" placeholder="Email для чека" aria-label="Email для чека" maxlength="254">':'')+button('reviewPay','Оплатить через ЮKassa','arrow')+'<p class="tag">СБП или банковская карта · Без автосписаний</p>';
+ else pay=button('purchase','Продолжить в Telegram','arrow');
+ return '<h1>Тарифы</h1>'+(a.pending?'':list+promoBlock())+pay+trial;
+}
+var checkoutWidget,reviewNonce,widgetLoader;
+function releaseWidget(){
+ if(checkoutWidget){checkoutWidget.destroy();checkoutWidget=null}
+}
+function loadWidget(){
+ if(window.YooMoneyCheckoutWidget)return Promise.resolve();
+ if(!widgetLoader)widgetLoader=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');
+  script.src='https://yookassa.ru/checkout-widget/v1/checkout-widget.js';
+  script.onload=resolve;script.onerror=()=>{widgetLoader=null;reject(new Error('ЮKassa'))};
+  document.head.appendChild(script);
+ });
+ return widgetLoader;
+}
+async function reviewPay(){
+ const r=await request('review',{tariff:selected,email:$('#receipt')?.value.trim()||''});
+ reviewNonce=r.nonce;
+ const plan=data.plans.find(p=>p.id===selected);
+ const change=plan.amount!==r.amount||plan.devices!==r.devices?'<p>Расчёт обновлён. Проверьте сумму и лимит устройств.</p>':'';
+ modal('Проверьте заказ',change+'<p>'+(r.renewal?'Продление':'Подключение')+' · '+esc(r.term)+'<br>'+places(r.devices)+' · '+esc(r.traffic)+(r.promo?'<br>Промокод · '+esc(r.promo):'')+'</p><h2>'+rub(r.amount)+'</h2><p>Разовый платёж. После подтверждения оплаты доступ обновится автоматически.</p><label><input id="agree" type="checkbox"> Принимаю условия заказа и подтверждаю сумму</label>'+button('payNow','Оплатить '+rub(r.amount),'arrow'));
+}
+async function paymentScreen(r,verify=false){
+ dlg.close();releaseWidget();
+ if(r.status!=='pending'){
+  data.pending=null;
+  await refresh();
+  if(r.status==='paid'){navigate('home');modal('Оплата получена','<p>Проверьте подписку через минуту.</p>'+button('refresh','Обновить'))}
+  else modal('Платёж не завершён','<p>Проверьте историю платежей перед повторной оплатой.</p>'+button('history','История'));
+  return;
+ }
+ data.pending=r.id;
+ view.innerHTML='<h1>Оплата · '+rub(r.amount)+'</h1><div id="yoo"></div><p class="tag" id="payNote">Загружаем ЮKassa…</p>'+button('verifyPay','Проверить оплату','','secondary');
+ window.scrollTo(0,0);
+ const box=$('#yoo'),note=$('#payNote');
+ if(verify||!r.confirmation_token){
+  note.textContent='Подтверждения пока нет. Проверьте статус через минуту. Если время оплаты истекло, заказ отменится автоматически.';
+  if(r.confirmation_token)box.innerHTML=button('resumePay','Вернуться к оплате');
+  return;
+ }
+ try{
+  await loadWidget();
+  if(!box.isConnected)return;
+  checkoutWidget=new window.YooMoneyCheckoutWidget({confirmation_token:r.confirmation_token,error_callback:()=>{note.textContent='Не удалось открыть форму. Проверьте статус заказа.'}});
+  checkoutWidget.on('complete',()=>{if(box.isConnected)run('verifyPay')});
+  note.textContent='Подтвердите оплату в банке, если потребуется.';
+  await checkoutWidget.render('yoo');
+ }catch{note.textContent='Форма ЮKassa недоступна. Закройте и снова откройте «Тарифы».'}
 }
 function devices(){
  const a=data,n=a.devices.length,full=a.limit&&n>=a.limit;
@@ -161,7 +216,12 @@ async function handle(act){
  await request('promo',{code});dlg.close();await refresh();navigate('plans');toast(code?'Промокод применён':'Промокод убран');return;
  }
  if(a==='plan'){selected=Number(id);render();return}
- if(a==='shop'&&data.shop)return openLink(data.shop);
+ if(a==='reviewPay')return reviewPay();
+ if(a==='payNow'){
+  if(!$('#agree')?.checked)return toast('Подтвердите условия заказа');
+  return paymentScreen(await request('pay',{nonce:reviewNonce,accept:true}));
+ }
+ if((a==='resumePay'||a==='verifyPay')&&data.pending)return paymentScreen(await request('payment/'+data.pending,{}),a==='verifyPay');
  if(a==='purchase'&&!data.demo)return start('mini_plan_'+selected);
  if(a==='slot'&&data.slot)return start('mini_slot');
  if(a==='connect')return connect();

@@ -1,6 +1,9 @@
 """Private Telegram Mini App. No portal cookies or administrator privileges."""
 
 import base64
+import json
+from email_validator import EmailNotValidError, validate_email
+from . import payments
 import hashlib
 import io
 import re
@@ -20,7 +23,7 @@ from .db import many, one, settings, tx
 
 router = APIRouter(prefix="/mini")
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org https://yookassa.ru/checkout-widget/ https://static.yoomoney.ru/checkout-client/; frame-src https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; connect-src 'self' https://yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'",
     "X-Content-Type-Options": "nosniff",
 }
 EXPIRED = "Закройте приложение и откройте его снова из меню бота."
@@ -133,20 +136,28 @@ async def account(request: Request):
     )
     plans = []
     async with tx() as s:
-        shop = await yoo.shop_url(s, cfg)
+        widget = bool(await yoo.shop_url(s, cfg))
+        receipts = widget and (await yoo.current(s)).receipts
+        pending = await one(
+            s,
+            """select o.id from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
+        where o.uid=:uid and o.currency='RUB' and o.status='pending' limit 1""",
+            uid=uid,
+        )
         offer = await promo.selected(s, uid)
         rows = await many(
             s,
-            """select * from tariffs where enabled and not archived and stars between 1 and 10000 order by period_months*30+period_days,id""",
+            """select * from tariffs where enabled and not archived and ((:widget and price>0) or (not :widget and stars between 1 and 10000)) order by period_months*30+period_days,id""",
+            widget=widget,
         )
-    for row in [] if cfg.get("sales_locked") else rows:
+    for row in [] if cfg.get("sales_locked") and not widget else rows:
         count = max(
             row["devices"],
             user["devices"] or int(cfg["devices"]),
             (sub.get("devices") or 0) if active else 0,
         )
         try:
-            q = core.quote(row, "XTR", count, cfg)
+            q = core.quote(row, "RUB" if widget else "XTR", count, cfg)
         except core.Problem:
             continue
         plans.append(
@@ -154,7 +165,7 @@ async def account(request: Request):
                 id=row["id"],
                 term=t.term(row),
                 devices=count,
-                stars=promo.price(q["amount"], offer),
+                amount=promo.price(q["amount"], offer),
                 original=q["amount"],
             )
         )
@@ -170,7 +181,9 @@ async def account(request: Request):
         trial=sub.get("trial", False),
         hours=trial,
         plans=plans,
-        shop=shop,
+        widget=widget,
+        receipts=receipts,
+        pending=pending["id"] if pending else None,
         promo=offer,
         demo=demo(),
         paused=paused,
@@ -289,4 +302,109 @@ async def public_terms():
 
     return legal.page(
         "Условия бесплатного доступа", legal.SERVICE + "\n\n" + legal.TEST
+    )
+
+
+class Selection(BaseModel):
+    tariff: int = Field(gt=0, lt=10**9)
+    email: str = Field(default="", max_length=254)
+
+
+class Approval(BaseModel):
+    nonce: str = Field(pattern=r"^[a-zA-Z0-9_-]{43}$")
+    accept: bool = False
+
+
+async def purchaser(request):
+    uid, _, cfg = await owner(request)
+    await portal_auth.limit(f"mini:purchase:{uid}", 12)
+    async with tx() as s:
+        if not await yoo.shop_url(s, cfg):
+            raise HTTPException(409, "Продажи сейчас приостановлены.")
+        return uid, (await yoo.current(s)).receipts
+
+
+@router.post("/review")
+async def review(request: Request, body: Selection):
+    uid, receipts = await purchaser(request)
+    email = None
+    if receipts:
+        try:
+            email = validate_email(
+                body.email, check_deliverability=False, allow_smtputf8=False
+            ).ascii_email
+        except EmailNotValidError:
+            raise HTTPException(422, "Проверьте адрес для чека.") from None
+    nonce = secrets.token_urlsafe(32)
+    terms = await portal.panel(
+        uid,
+        core.checkout(uid, body.tariff, "RUB", nonce, email, widget=True, review=True),
+    )
+    await redis.set(f"mini:review:{uid}:{nonce}", json.dumps([terms, email]), ex=600)
+    return dict(
+        nonce=nonce,
+        term=t.term(dict(period_days=terms["days"], period_months=terms["months"])),
+        traffic=t.data_size(terms["traffic"])
+        if terms["traffic"]
+        else "Без ограничений",
+        devices=terms["devices"],
+        amount=terms["amount"],
+        renewal=terms["renewal"],
+        promo=terms["promo"],
+    )
+
+
+@router.post("/pay")
+async def pay(request: Request, body: Approval):
+    uid, _ = await purchaser(request)
+    raw = await redis.get(f"mini:review:{uid}:{body.nonce}")
+    if not raw or not body.accept:
+        raise HTTPException(409, "Подтвердите условия заказа заново.")
+    terms, email = json.loads(raw)
+    order = await portal.panel(
+        uid,
+        core.checkout(
+            uid,
+            terms["tariff"],
+            "RUB",
+            body.nonce,
+            email,
+            widget=True,
+            confirmed_terms=terms,
+            expected_amount=terms["amount"],
+        ),
+    )
+    return await payment_state(uid, order["id"])
+
+
+@router.post("/payment/{oid}")
+async def payment(request: Request, oid: str):
+    uid, _, _ = await owner(request)
+    await portal_auth.limit(f"mini:status:{uid}", 20)
+    return await payment_state(uid, oid)
+
+
+async def payment_state(uid, oid):
+    sql = """select o.status,o.amount,o.reserve_until>now() fresh from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
+        where o.uid=:uid and o.id=:oid and o.currency='RUB'"""
+    async with tx() as s:
+        order = await one(s, sql, uid=uid, oid=oid)
+    if not order:
+        raise HTTPException(404, "Заказ не найден.")
+    if order["status"] == "pending":
+        try:
+            await payments.check(oid)
+        except (RuntimeError, core.Problem):
+            raise HTTPException(
+                503, "ЮKassa не подтвердила статус. Обновите кабинет и проверьте заказ."
+            ) from None
+        async with tx() as s:
+            order = await one(s, sql, uid=uid, oid=oid)
+    token = (
+        await redis.get("widget:" + oid)
+        if order["status"] == "pending" and order["fresh"]
+        else None
+    )
+    return dict(
+        id=oid, status=order["status"], amount=order["amount"], confirmation_token=token
     )

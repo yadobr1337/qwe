@@ -192,6 +192,12 @@ async def trial(uid):
     return data
 
 
+def plan_limit(tariff, individual, cfg, active_devices=0):
+    return max(
+        tariff["devices"], individual or int(cfg["devices"]), active_devices or 0
+    )
+
+
 async def checkout(
     uid,
     months,
@@ -203,6 +209,7 @@ async def checkout(
     yoo_method=None,
     review=False,
     confirmed_terms=None,
+    widget=False,
 ):
     if yoo_method is not None and (currency != "RUB" or yoo_method not in yoo.METHODS):
         raise Problem("Выберите способ оплаты.")
@@ -222,14 +229,21 @@ async def checkout(
         cfg = await settings(s, uid)
         if user["blocked"]:
             raise Problem("Доступ ограничен.")
+        if widget and (
+            currency != "RUB"
+            or months <= 0
+            or yoo_method is not None
+            or not (review or confirmed_terms is not None)
+        ):
+            raise Problem("Проверьте параметры заказа.")
         standalone = bool(
             cfg.get("shop_review")
             and currency == "RUB"
             and months > 0
-            and yoo_method
+            and (yoo_method or widget)
             and (review or confirmed_terms is not None)
         )
-        if (review or confirmed_terms is not None) and not standalone:
+        if (review or confirmed_terms is not None) and not (standalone or widget):
             raise Problem("Условия изменились. Войдите в магазин заново.")
         if paid and cfg.get("sales_locked") and not standalone:
             raise Problem("Покупки пока недоступны.")
@@ -258,7 +272,7 @@ async def checkout(
                 raise Problem("Настройки оплаты изменились. Откройте магазин заново.")
         existing = await one(s, "select * from orders where id=:i", i=oid)
         if existing:
-            if standalone:
+            if standalone or widget:
                 raise Problem("Заказ уже оформлен. Войдите снова для проверки статуса.")
             if (
                 existing["months"] != months
@@ -335,6 +349,10 @@ async def checkout(
             limit = user["devices"] or int(cfg["devices"]) or tariff["devices"]
             if renewal:
                 limit = max(limit, sub["devices"] or 0)
+            if currency == "RUB" and devices is None:
+                limit = plan_limit(
+                    tariff, user["devices"], cfg, sub.get("devices") if renewal else 0
+                )
             if paid:
                 if devices is not None and renewal and devices < (sub["devices"] or 0):
                     raise Problem("Нельзя уменьшить оплаченный лимит.")
@@ -357,7 +375,7 @@ async def checkout(
             offer = None
         if expected_amount is not None and expected_amount != amount:
             raise Problem("Цена изменилась. Обновите расчёт.")
-        if standalone:
+        if standalone or widget:
             terms = dict(
                 uid=uid,
                 tariff=months,
@@ -367,6 +385,7 @@ async def checkout(
                 traffic=traffic,
                 amount=amount,
                 method=yoo_method,
+                version=cfg["offer_version"],
                 renewal=renewal,
                 promo=offer["code"] if offer else None,
             )
@@ -376,7 +395,8 @@ async def checkout(
                 raise Problem("Условия изменились. Выберите тариф заново.")
             await run(
                 s,
-                "insert into consents(uid,version,channel) values(:u,:v,'web')",
+                "insert into consents(uid,version,channel) values(:u,:v,:channel)",
+                channel="mini" if widget else "web",
                 u=uid,
                 v="order-v1:" + oid,
             )

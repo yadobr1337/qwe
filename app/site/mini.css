@@ -95,3 +95,6 @@ input{width:100%;background:#070e20;padding:14px;border:1px solid var(--line);bo
 
 
 .promoCode{box-sizing:border-box;width:100%;padding:15px;border-radius:14px;border:1px solid #3259e8;background:#101b32;color:white;font:inherit;text-transform:uppercase}.plan s{font-size:.75em;opacity:.65}
+
+
+#receipt{box-sizing:border-box;width:100%;margin-bottom:14px;padding:14px;border:1px solid var(--line);border-radius:14px;background:#101b32;color:white;font:inherit}#agree{accent-color:#3259e8;width:18px;height:18px;vertical-align:middle}#yoo{border-radius:18px;background:white;overflow:hidden}#yoo iframe{max-width:100%}
