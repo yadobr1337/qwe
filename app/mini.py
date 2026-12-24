@@ -9,12 +9,12 @@ import io
 import re
 import secrets
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 import qrcode
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from . import core, promo, portal, portal_auth, rw, templates as t, yoo
@@ -137,10 +137,10 @@ async def account(request: Request):
     plans = []
     async with tx() as s:
         widget = bool(await yoo.shop_url(s, cfg))
-        receipts = widget and (await yoo.current(s)).receipts
+        store = await yoo.current(s) if widget else None
         pending = await one(
             s,
-            """select o.id from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
+            """select o.id,o.reserve_until,o.yoo_method from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
         where o.uid=:uid and o.currency='RUB' and o.status='pending' limit 1""",
             uid=uid,
         )
@@ -182,8 +182,12 @@ async def account(request: Request):
         hours=trial,
         plans=plans,
         widget=widget,
-        receipts=receipts,
+        receipts=bool(store and store.receipts),
+        methods=list(store.methods) if store else [],
         pending=pending["id"] if pending else None,
+        pending_until=pending["reserve_until"]
+        if pending and not pending["yoo_method"]
+        else None,
         promo=offer,
         demo=demo(),
         paused=paused,
@@ -305,7 +309,16 @@ async def public_terms():
     )
 
 
+@router.get("/sbp-return", response_class=HTMLResponse)
+async def sbp_return():
+    return """<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>1VPN · СБП</title><body style="background:#101b32;color:white;font:18px/1.5 system-ui;padding:24px">
+    <h1>Проверка оплаты</h1><p>Вернитесь в 1VPN и нажмите «Проверить оплату». Если банк уже списал деньги, повторно платить не нужно.</p>
+    <a style="color:#a5f3d0" href="https://t.me/the1vpnRU_bot">Вернуться в Telegram</a></body></html>"""
+
+
 class Selection(BaseModel):
+    method: str = "bank_card"
     tariff: int = Field(gt=0, lt=10**9)
     email: str = Field(default="", max_length=254)
 
@@ -321,14 +334,16 @@ async def purchaser(request):
     async with tx() as s:
         if not await yoo.shop_url(s, cfg):
             raise HTTPException(409, "Продажи сейчас приостановлены.")
-        return uid, (await yoo.current(s)).receipts
+        return uid, await yoo.current(s)
 
 
 @router.post("/review")
 async def review(request: Request, body: Selection):
-    uid, receipts = await purchaser(request)
+    uid, store = await purchaser(request)
+    if body.method not in store.methods:
+        raise HTTPException(409, "Этот способ оплаты недоступен.")
     email = None
-    if receipts:
+    if store.receipts:
         try:
             email = validate_email(
                 body.email, check_deliverability=False, allow_smtputf8=False
@@ -338,11 +353,21 @@ async def review(request: Request, body: Selection):
     nonce = secrets.token_urlsafe(32)
     terms = await portal.panel(
         uid,
-        core.checkout(uid, body.tariff, "RUB", nonce, email, widget=True, review=True),
+        core.checkout(
+            uid,
+            body.tariff,
+            "RUB",
+            nonce,
+            email,
+            widget=True,
+            review=True,
+            yoo_method="sbp" if body.method == "sbp" else None,
+        ),
     )
     await redis.set(f"mini:review:{uid}:{nonce}", json.dumps([terms, email]), ex=600)
     return dict(
         nonce=nonce,
+        method=body.method,
         term=t.term(dict(period_days=terms["days"], period_months=terms["months"])),
         traffic=t.data_size(terms["traffic"])
         if terms["traffic"]
@@ -371,6 +396,7 @@ async def pay(request: Request, body: Approval):
             email,
             widget=True,
             confirmed_terms=terms,
+            yoo_method=terms["method"],
             expected_amount=terms["amount"],
         ),
     )
@@ -385,7 +411,8 @@ async def payment(request: Request, oid: str):
 
 
 async def payment_state(uid, oid):
-    sql = """select o.status,o.amount,o.reserve_until>now() fresh from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
+    url = None
+    sql = """select o.status,o.amount,o.yoo_method,o.reserve_until>now() fresh from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
         where o.uid=:uid and o.id=:oid and o.currency='RUB'"""
     async with tx() as s:
         order = await one(s, sql, uid=uid, oid=oid)
@@ -393,13 +420,32 @@ async def payment_state(uid, oid):
         raise HTTPException(404, "Заказ не найден.")
     if order["status"] == "pending":
         try:
-            await payments.check(oid)
+            url = await payments.check(oid)
         except (RuntimeError, core.Problem):
             raise HTTPException(
                 503, "ЮKassa не подтвердила статус. Обновите кабинет и проверьте заказ."
             ) from None
         async with tx() as s:
             order = await one(s, sql, uid=uid, oid=oid)
+    if order["yoo_method"] == "sbp":
+        if url and order["status"] == "pending" and order["fresh"]:
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme != "https"
+                or parsed.hostname not in ("yoomoney.ru", "yookassa.ru")
+                or parsed.username
+                or parsed.password
+            ):
+                raise HTTPException(503, "Не удалось проверить ссылку СБП.")
+        else:
+            url = None
+        return dict(
+            id=oid,
+            status=order["status"],
+            amount=order["amount"],
+            sbp_url=url,
+            method="sbp",
+        )
     token = (
         await redis.get("widget:" + oid)
         if order["status"] == "pending" and order["fresh"]

@@ -232,7 +232,7 @@ async def checkout(
         if widget and (
             currency != "RUB"
             or months <= 0
-            or yoo_method is not None
+            or yoo_method not in (None, "sbp")
             or not (review or confirmed_terms is not None)
         ):
             raise Problem("Проверьте параметры заказа.")

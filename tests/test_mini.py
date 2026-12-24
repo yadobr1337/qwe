@@ -127,7 +127,8 @@ async def test_mini_account(pg, client, monkeypatch):
     assert (await client.post("/mini/trial")).status_code == 403
 
 
-async def test_shop_buttons(pg, client, monkeypatch):
+@pytest.mark.parametrize("method", ["sbp", "bank_card"])
+async def test_shop_buttons(pg, client, monkeypatch, method):
     from app import ui, yoo
 
     for name, value in {
@@ -195,7 +196,11 @@ async def test_shop_buttons(pg, client, monkeypatch):
     from app import web
 
     assert "176.00" in (await web.catalog(12, "")).body.decode()
-    review = (await client.post("/mini/review", json={"tariff": 1, "uid": 99})).json()
+    review = (
+        await client.post(
+            "/mini/review", json={"tariff": 1, "uid": 99, "method": method}
+        )
+    ).json()
     assert review["amount"] == 17600 and review["devices"] == 3
     data = {"nonce": review["nonce"], "accept": False}
     assert (await client.post("/mini/pay", json=data)).status_code == 409
@@ -215,12 +220,23 @@ async def test_shop_buttons(pg, client, monkeypatch):
         "confirmation": {"type": "embedded", "confirmation_token": "ct-test"},
     }
 
+    url = "https://yoomoney.ru/checkout/payments/sbp?orderId=test"
+    if method == "sbp":
+        p["confirmation"] = {"type": "redirect", "confirmation_url": url}
+
     async def api(path, body=None, key=None):
         if body:
-            assert (
-                body["confirmation"] == {"type": "embedded"}
-                and "payment_method_data" not in body
-            )
+            if method == "sbp":
+                assert body["confirmation"] == {
+                    "type": "redirect",
+                    "return_url": "https://example.org/mini/sbp-return",
+                }
+                assert body["payment_method_data"] == {"type": "sbp"}
+            else:
+                assert (
+                    body["confirmation"] == {"type": "embedded"}
+                    and "payment_method_data" not in body
+                )
             assert body["amount"]["value"] == "176.00"
             p.update(amount=body["amount"], metadata=body["metadata"])
         return p
@@ -229,11 +245,15 @@ async def test_shop_buttons(pg, client, monkeypatch):
     res = await client.post("/mini/pay", json=data)
     assert res.status_code == 200, res.text
     result = res.json()
-    assert result["confirmation_token"] == "ct-test"
+    field, value = (
+        ("sbp_url", url) if method == "sbp" else ("confirmation_token", "ct-test")
+    )
+    assert result[field] == value
     assert (await client.post("/mini/pay", json=data)).status_code == 409
     assert (await client.post("/mini/payment/wrong")).status_code == 404
     path = "/mini/payment/" + result["id"]
-    assert (await client.post(path)).json()["confirmation_token"] == "ct-test"
+    p.pop("confirmation")
+    assert (await client.post(path)).json()[field] == value
     p.update(status="succeeded", paid=True)
     state = (await client.post(path)).json()
-    assert state["status"] == "paid" and not state["confirmation_token"]
+    assert state["status"] == "paid" and not state[field]

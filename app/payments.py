@@ -84,7 +84,9 @@ def _body(o, store=None):
         "metadata": {"order_id": o["id"]},
         "confirmation": {"type": "redirect", "return_url": origin + "/shop/return"},
     }
-    if o.get("widget"):
+    if o.get("widget") and o.get("yoo_method") == "sbp":
+        body["confirmation"]["return_url"] = origin + "/mini/sbp-return"
+    if o.get("widget") and not o.get("yoo_method"):
         body["confirmation"] = {"type": "embedded"}
     elif o.get("yoo_method"):
         _require(o["yoo_method"] in store.methods)
@@ -402,7 +404,7 @@ async def check(order_id):
         _require(o["status"] == "pending")
         p = await _api("payments", _body(o, await yoo.current()), order_id)
     url = await _apply(p, o["pid"] or _id(p.get("id")), order_id)
-    if o["widget"]:
+    if o["widget"] and not o["yoo_method"]:
         token = (p.get("confirmation") or {}).get("confirmation_token")
         if token and p["status"] == "pending" and not o["pid"]:
             await redis.set("widget:" + str(order_id), token, ex=600)
