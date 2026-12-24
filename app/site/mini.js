@@ -120,7 +120,7 @@ function plans(){
  const a=data;
  return '<h1>Тарифы</h1>'+promoBlock()+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
  (a.plans.length?a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+(p.original>p.stars?'<s>'+p.original+'</s> ':'')+p.stars+' ⭐</strong>'+(selected===p.id?icon('check'):'')+'</button>').join(''):'')+
- (a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Продажи приостановлены</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Платные тарифы временно недоступны.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
+ (a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Покупка в Telegram</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Сейчас нет доступных тарифов в Stars.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
 }
 function devices(){
  const a=data,n=a.devices.length,full=a.limit&&n>=a.limit;

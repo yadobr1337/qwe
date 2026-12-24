@@ -104,6 +104,21 @@ async def cabinet(uid, action, allow_slot=False):
 
 async def page(uid, action, msg):
     result = await _page(uid, action, msg)
+    if (
+        result
+        and not demo()
+        and env("REQUIRE_SALES_DOCUMENTS") == "1"
+        and any(v in ("buy", "slot") for _, v in result[1])
+    ):
+        async with tx() as s:
+            cfg = await settings(s)
+            if cfg.get("sales_locked") or not await one(
+                s,
+                "select 1 from tariffs where enabled and not archived and stars>0 limit 1",
+            ):
+                return result[0], [
+                    (k, v) for k, v in result[1] if v not in ("buy", "slot")
+                ]
     if not result or not demo() or uid in admins:
         return result
     body, rows = result
@@ -162,6 +177,15 @@ async def _page(uid, action, msg):
         return t.maintenance(cfg["notice"]), [(t.REFRESH, "home"), kb.HELP]
     public_test = demo() and uid not in admins
     hint = (t.TRIAL_HINT if eligible else t.NO_TRIAL) if public_test else None
+    if (
+        not demo()
+        and (cfg.get("sales_locked") or not minimum)
+        and env("REQUIRE_SALES_DOCUMENTS") == "1"
+    ):
+        hint = t.TRIAL_HINT if eligible else "Управляйте доступом в личном кабинете."
+    offer_label = (
+        "Условия бесплатного доступа" if cfg.get("sales_locked") else t.OFFER_LINK
+    )
     if not version or (not demo() and not t.link(cfg["offer_url"])):
         return t.NO_OFFER, [*privacy, kb.HELP]
     if action == t.accept_key(version):
@@ -175,6 +199,12 @@ async def _page(uid, action, msg):
                 *privacy,
                 kb.HELP,
             ]
+        if cfg.get("sales_locked"):
+            return (
+                t.WELCOME
+                + "Доступ к кабинету и пробный период бесплатны. Прочитайте условия и информацию об обработке данных перед подключением.",
+                [(offer_label, cfg["offer_url"]), *privacy, accept, kb.HELP],
+            )
         return t.WELCOME + t.version_text(version), [
             (t.OFFER_LINK, cfg["offer_url"]),
             accept,
@@ -210,7 +240,7 @@ async def _page(uid, action, msg):
             (t.PROMO, "promo"),
             *test_links,
             *privacy,
-            *([(t.OFFER_LINK, cfg["offer_url"])] if t.link(cfg["offer_url"]) else []),
+            *([(offer_label, cfg["offer_url"])] if t.link(cfg["offer_url"]) else []),
             kb.BACK,
         ]
     if op == "qr" and not preview():
@@ -262,7 +292,7 @@ async def _page(uid, action, msg):
     if op == "history" and arg.isdecimal() and len(arg) < 7:
         return await history(uid, int(arg))
     if op in ("buy", "calc", "order", "resume", "slot", "trial"):
-        if public_test:
+        if public_test or cfg.get("sales_locked"):
             return t.NO_SALES, [kb.HELP, kb.BACK]
         if cfg["paused"] == "1" or cfg["maintenance"] == "1":
             raise Problem(t.PAUSED)

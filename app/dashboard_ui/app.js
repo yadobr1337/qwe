@@ -69,7 +69,7 @@ function overview(d){
  grid({'Пользователи':s['Пользователи сейчас'],'Новые за период':s['Новые за период'],'Платные активные':i.paid,'Пробные активные':i.trials,'Истекли':s['Истекли сейчас'],'Заблокированы':i.blocked,'Из пробных в оплату':i.tested?(100*i.converted/i.tested).toFixed(1)+'%':'—','Платежи':s['Успешные платежи']})+
  section('Регистрации · 14 дней','<div class="bars">'+d.bars.map(b=>'<div>'+b.n+'<svg viewBox="0 0 20 100" preserveAspectRatio="none"><rect x="1" width="18" rx="3" height="'+b.n*100/max+'" y="'+(100-b.n*100/max)+'"/></svg><span>'+b.day+'</span></div>').join('')+'</div>')+
  table('Валюта|Выручка|Возвраты|Итого',['RUB','XTR'].map(c=>[c,...['Выручка','Возвраты','После возвратов'].map(k=>esc(s[k+', '+c]))]))+
- section('Интеграции','<p>Remnawave · '+(d.rw?'настроено':'нет токена')+' · последнее обновление подписок '+dt(i.synced)+'</p><p>ЮKassa · '+(d.yoo?'ключи заданы':'нет ключей')+' · '+(d.demo?'тестовый режим':'продажи включены')+'</p>')+
+ section('Интеграции','<p>Remnawave · '+(d.rw?'настроено':'нет токена')+' · последнее обновление подписок '+dt(i.synced)+'</p><p>ЮKassa · '+(d.yoo?'ключи заданы':'нет ключей')+' · '+(d.demo?'тестовый режим':d.sales_locked?'ожидаются документы':'боевой режим')+'</p>')+
  '<h2>Сквады</h2>'+squadList(d.squads,false);
 }
 function orders(rows){return table('Заказ / платёж|Пользователь|Операция|Устройства|Сумма|Возврат|Создан|Статус|Сверка',rows.map(r=>[esc(r.id)+'<br>'+esc(r.payment),card(r.uid)+'<br>'+esc(r.username),r.trial?'Пробный':!r.months?'Докупка':(r.renewal?'Продление':'Покупка')+' · №'+r.months+' · '+(r.period_days?r.period_days+' дн.':r.period_months+' мес.'),r.devices,(r.amount/(r.currency==='RUB'?100:1))+' '+state(r.currency),r.refunded/(r.currency==='RUB'?100:1),dt(r.created_at),state(r.status)+'<br>'+state(r.delivery),r.payment&&r.currency==='RUB'?form('check',hid('id',r.id),'Сверить'):'—']))}
@@ -102,7 +102,7 @@ function broadcasts(rows){
 function yooForm(y){
  if(!y)return '';
  const state=y.ready?(y.test?'Тестовый магазин':'Магазин подключён')+' · '+esc(y.methods.join(' и ')):'Магазин не подключён';
- const note=y.demo?'Продажи выключены. Проверка ключа не включает оплату.':'При сохранении будут обновлены настройки действующего магазина.';
+ const note=y.demo?'Продажи выключены. Проверка ключа не включает оплату.':y.locked?'Боевой режим. Для запуска укажите ниже две разные публичные HTTPS-ссылки в полях «Оферта» и «Политика конфиденциальности» и версию оферты. Оплата откроется после сохранения последнего поля. Черновики не публикуются автоматически.':y.paused?'Продажи приостановлены в настройках.':'Боевой режим. При смене данных магазина повторите проверку.';
  const fields=input('shop','Shop ID',y.shop)+'<label>Секретный ключ<input type="password" name="secret" required autocomplete="new-password" maxlength="256"></label>'+
  '<details><summary>Чеки и НДС</summary><p>Если в ЮKassa настроена отправка чеков, запросим email автоматически. Проверьте код НДС для вашей услуги.</p>'+
  yn('receipts','Всегда передавать данные для чека',y.receipts)+input('vat','Код НДС ЮKassa',y.vat,'number')+'</details>';
@@ -118,7 +118,7 @@ function promos(rows){
  section('Покупки со скидкой','<p>В покупках учитываются оплаченные заказы. Полные возвраты показаны отдельно.</p>'+table('Код|Скидка|Покупки|Возвраты|Статус|Действие',rows.map(r=>[esc(r.code),r.pct+'%',r.uses,r.refunds,r.enabled?'Активен':'Отключён',form('togglepromo',hid('code',r.code)+hid('enabled',r.enabled?0:1),r.enabled?'Отключить':'Включить')])));
 }
 function legal(d){
- return '<p>Черновики видны только владельцу. Сохранение не публикует документы. Перед публикацией проверьте реквизиты, контакты, сроки хранения и передачу данных. Действующие условия теста и уведомление об обработке данных открываются в боте.</p>'+Object.entries(d).map(([k,v])=>section(k==='offer'?'Публичная оферта':'Политика обработки персональных данных',form('legal',hid('kind',k)+'<label>Черновик<textarea rows="17" name="body" required maxlength="10000">'+esc(v)+'</textarea></label>','Сохранить черновик'))).join('');
+ return '<p>Черновики видны только владельцу. Сохранение не публикует документы. Перед публикацией проверьте реквизиты, контакты, сроки хранения и передачу данных. Условия бесплатного доступа и уведомление об обработке данных открываются в боте.</p>'+Object.entries(d).map(([k,v])=>section(k==='offer'?'Публичная оферта':'Политика обработки персональных данных',form('legal',hid('kind',k)+'<label>Черновик<textarea rows="17" name="body" required maxlength="10000">'+esc(v)+'</textarea></label>','Сохранить черновик'))).join('');
 }
 const render={promos,legal,overview,card:profile,jobs,broadcasts,settings,log,
  users:rows=>listFilters(false)+table('Telegram ID|Имя|Статус|Регистрация|Окончание',rows.map(r=>[card(r.id),esc(r.username),r.blocked?'Заблокирован':r.trial?'Пробная · '+state(r.status):state(r.status),dt(r.created_at),dt(r.expires_at)])),

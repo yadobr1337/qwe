@@ -44,6 +44,27 @@ async def settings(s, uid=None):
         {r["key"]: r["value"] for r in await many(s, "select * from settings")}
     )
     defaults.setdefault("slot_stars", "0")
+    if not demo() and env("REQUIRE_SALES_DOCUMENTS") == "1":
+        from .templates import link
+
+        root = env("PUBLIC_URL").rstrip("/")
+        docs = [defaults[k] for k in ("offer_url", "privacy_url")]
+        ready = bool(
+            defaults["offer_version"]
+            and not defaults["offer_version"].startswith(("trial-", "free-"))
+            and len(set(docs)) == 2
+            and all(
+                link(url) and not url.startswith((root + "/mini/", root + "/admin"))
+                for url in docs
+            )
+        )
+        defaults["sales_locked"] = not ready
+        if not ready and uid is not None:
+            defaults.update(
+                offer_version="free-1",
+                offer_url=root + "/mini/terms",
+                privacy_url=root + "/mini/data",
+            )
     if demo():
         defaults.update(
             offer_version="trial-open-2"

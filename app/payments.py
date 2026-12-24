@@ -227,6 +227,7 @@ async def stars(uid, payload, currency, amount, charge=None, refund=False):
             cfg = await settings(s)
             return bool(
                 not refund
+                and not cfg.get("sales_locked")
                 and o["fresh"]
                 and o["status"] == "pending"
                 and (

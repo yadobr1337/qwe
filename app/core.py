@@ -220,6 +220,8 @@ async def checkout(
         cfg = await settings(s, uid)
         if user["blocked"]:
             raise Problem("Доступ ограничен.")
+        if paid and cfg.get("sales_locked"):
+            raise Problem("Покупки пока недоступны.")
         if not manual:
             if cfg["maintenance"] == "1" or cfg["paused"] == "1":
                 raise Problem("Покупки временно приостановлены.")

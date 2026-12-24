@@ -69,6 +69,15 @@ async def home():
     if env("YOOKASSA_CONFIG_KEY"):
         async with tx() as s:
             cfg = await settings(s)
+    if (
+        cfg.get("sales_locked")
+        or cfg.get("paused") == "1"
+        or cfg.get("maintenance") == "1"
+    ):
+        return _page(
+            "Магазин 1VPN",
+            "<p>Покупки пока недоступны. Управлять действующей подпиской можно в боте.</p>",
+        )
     from .templates import link
 
     documents = " · ".join(
@@ -227,7 +236,11 @@ async def pay(request: Request):
         if form.get("resume") == "1":
             async with tx() as s:
                 cfg = await settings(s)
-                if cfg["maintenance"] == "1" or cfg["paused"] == "1":
+                if (
+                    cfg.get("sales_locked")
+                    or cfg["maintenance"] == "1"
+                    or cfg["paused"] == "1"
+                ):
                     raise Problem("Покупки временно приостановлены.")
                 if not cfg["offer_url"] or not await one(
                     s,

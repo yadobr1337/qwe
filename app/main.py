@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse, PlainTextResponse
 
 from . import portal, dashboard, mini
 from .config import admins, bot, demo, env, redis, validate
-from .db import Problem, engine, one, run, tx
+from .db import Problem, engine, one, run, tx, settings
 from .payments import hook
 from .ui import acknowledge, dp
 from .web import router
@@ -81,6 +81,15 @@ async def errors(request, call_next):
     ):
         return PlainTextResponse("Платежи отключены", 403)
     try:
+        if (
+            not demo()
+            and env("REQUIRE_SALES_DOCUMENTS") == "1"
+            and path.startswith("/shop/")
+            and request.method == "POST"
+        ):
+            async with tx() as s:
+                if (await settings(s)).get("sales_locked"):
+                    return PlainTextResponse("Покупки пока недоступны.", 403)
         response = await call_next(request)
     except Exception as exc:
         logging.error("Request failure: %s", type(exc).__name__)

@@ -310,3 +310,38 @@ async def test_legal_draft_isolation(pool, monkeypatch):
     assert {"https://example.org/mini/data", "https://example.org/mini/terms"} <= set(
         dict(buttons).values()
     )
+
+
+async def test_live_documents(pool, monkeypatch):
+    from app import ui, main, dashboard
+    from app.db import settings
+    import httpx
+
+    monkeypatch.setenv("REQUIRE_SALES_DOCUMENTS", "1")
+    monkeypatch.setenv("PUBLIC_URL", "https://example.org")
+    monkeypatch.setenv("PRIVACY_URL", "")
+    monkeypatch.setenv("OFFER_URL", "")
+    monkeypatch.setenv("YOOKASSA_CONFIG_KEY", "configured")
+    monkeypatch.setenv("ADMIN_ONLY", "1")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="https://example.org"
+    ) as client:
+        assert (await client.post("/shop/pay")).status_code == 403
+    body, buttons = await ui.page(12, "home", None)
+    assert "бесплатны" in body
+    await core.accept(12, "free-1")
+    assert "buy" not in dict((await ui.page(12, "home", None))[1]).values()
+    with pytest.raises(Problem):
+        await core.checkout(12, 1, "RUB", "locked")
+    await core.trial(12)
+    async with tx() as s:
+        await dashboard.setting(s, "offer_version", "live1")
+    async with tx() as s:
+        await dashboard.setting(s, "offer_url", "https://example.org/offer")
+        assert (await settings(s))["sales_locked"]
+        await dashboard.setting(s, "privacy_url", "https://example.org/privacy")
+        assert not (await settings(s))["sales_locked"]
+    assert (
+        "https://example.org/offer"
+        in dict((await ui.page(12, "home", None))[1]).values()
+    )

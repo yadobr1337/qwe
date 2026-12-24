@@ -138,7 +138,7 @@ async def account(request: Request):
             s,
             """select * from tariffs where enabled and not archived and stars between 1 and 10000 order by period_months*30+period_days,id""",
         )
-    for row in rows:
+    for row in [] if cfg.get("sales_locked") else rows:
         count = max(
             row["devices"],
             user["devices"] or int(cfg["devices"]),
@@ -177,6 +177,7 @@ async def account(request: Request):
             and not sub.get("trial")
             and sub.get("devices")
             and int(cfg["slot_stars"])
+            and not cfg.get("sales_locked")
             and not demo()
             and not paused
         ),
@@ -284,4 +285,6 @@ async def public_data():
 async def public_terms():
     from . import legal
 
-    return legal.page("Условия тестирования", legal.SERVICE + "\n\n" + legal.TEST)
+    return legal.page(
+        "Условия бесплатного доступа", legal.SERVICE + "\n\n" + legal.TEST
+    )
