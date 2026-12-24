@@ -118,9 +118,9 @@ function promoBlock(){
 }
 function plans(){
  const a=data;
- return '<h1>Тарифы</h1>'+promoBlock()+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
+ return '<h1>Тарифы</h1>'+promoBlock()+(a.shop?button('shop','Оплатить через ЮKassa','arrow')+'<p class="tag">СБП или карта в браузере · Вход по коду из бота<br>Ваш Telegram ID · '+esc(a.uid)+'</p>':'')+(a.hours?'<section class="stack"><h2>Пробный доступ</h2><p>Однократно · 1 устройство</p>'+trialButton()+'</section>':'')+
  (a.plans.length?a.plans.map(p=>'<button class="plan" data-act="plan:'+p.id+'" aria-pressed="'+(selected===p.id)+'"><span><b>'+esc(p.term)+'</b><small>'+places(p.devices)+'</small></span><strong>'+(p.original>p.stars?'<s>'+p.original+'</s> ':'')+p.stars+' ⭐</strong>'+(selected===p.id?icon('check'):'')+'</button>').join(''):'')+
- (a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Ваш доступ</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Здесь можно проверить подписку и управлять устройствами.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
+ (a.shop&&!a.plans.length?'':a.paused||a.demo||!a.plans.length?'<section class="stack"><h2>Ваш доступ</h2><p>'+(a.demo?'Тестовый режим · списаний нет.':'Здесь можно проверить подписку и управлять устройствами.')+'</p></section>':button('purchase','Продолжить в Telegram','arrow')+'<p class="tag">Подтвердите срок и число устройств в боте.</p>')
 }
 function devices(){
  const a=data,n=a.devices.length,full=a.limit&&n>=a.limit;
@@ -161,6 +161,7 @@ async function handle(act){
  await request('promo',{code});dlg.close();await refresh();navigate('plans');toast(code?'Промокод применён':'Промокод убран');return;
  }
  if(a==='plan'){selected=Number(id);render();return}
+ if(a==='shop'&&data.shop)return openLink(data.shop);
  if(a==='purchase'&&!data.demo)return start('mini_plan_'+selected);
  if(a==='slot'&&data.slot)return start('mini_slot');
  if(a==='connect')return connect();

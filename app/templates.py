@@ -863,3 +863,6 @@ def promo_admin(rows):
         )
         or "Пока нет промокодов."
     )
+
+
+SHOP_PAY = "Оплатить через ЮKassa"

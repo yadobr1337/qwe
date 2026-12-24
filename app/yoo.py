@@ -61,6 +61,34 @@ async def current(s=None):
         ) from None
 
 
+async def shop_url(s, cfg):
+    from .templates import link
+
+    root = env("PUBLIC_URL").rstrip("/")
+    if (
+        demo()
+        or not link(root)
+        or cfg["paused"] == "1"
+        or cfg["maintenance"] == "1"
+        or (cfg.get("sales_locked") and not cfg.get("shop_review"))
+    ):
+        return None
+    try:
+        store = await current(s)
+    except Problem:
+        return None
+    if (
+        not store.ready
+        or store.test
+        or not await one(
+            s,
+            "select 1 from tariffs where enabled and not archived and price>0 limit 1",
+        )
+    ):
+        return None
+    return root + "/shop"
+
+
 async def inspect_shop(shop, secret):
     try:
         async with httpx.AsyncClient(timeout=7, trust_env=False) as client:

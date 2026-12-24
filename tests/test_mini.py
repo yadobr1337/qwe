@@ -125,3 +125,37 @@ async def test_mini_account(pg, client, monkeypatch):
     for path in ("account", "qr", "history"):
         assert (await client.get("/mini/" + path)).status_code == 403
     assert (await client.post("/mini/trial")).status_code == 403
+
+
+async def test_shop_buttons(pg, client, monkeypatch):
+    from app import ui, yoo
+
+    for name, value in {
+        "BILLING_MODE": "live",
+        "REQUIRE_SALES_DOCUMENTS": "1",
+        "SHOP_ORDER_TERMS": "1",
+        "OFFER_URL": "",
+        "PRIVACY_URL": "",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        yoo, "current", AsyncMock(return_value=yoo.Store("test", "test", test=False))
+    )
+    monkeypatch.setattr(rw, "find", AsyncMock(return_value=None))
+    await core.register(12, "tg_user")
+    await core.accept(12, "free-1")
+    async with tx() as s:
+        await run(s, "update tariffs set enabled=true,price=10000,stars=0 where id=1")
+    login = await client.post("/mini/login", json={"data": signed()})
+    client.headers["Authorization"] = "Bearer " + login.json()["token"]
+    url = "https://example.org/shop"
+    account = (await client.get("/mini/account")).json()
+    assert account["shop"] == url and not account["plans"]
+    rows = (await ui.page(12, "home", None))[1]
+    assert (templates.SHOP_PAY, url) in rows
+    assert any(
+        b.url == url for row in keyboards.keyboard(rows).inline_keyboard for b in row
+    )
+    monkeypatch.setenv("SHOP_ORDER_TERMS", "0")
+    assert (await client.get("/mini/account")).json()["shop"] is None
+    assert url not in dict((await ui.page(12, "home", None))[1]).values()

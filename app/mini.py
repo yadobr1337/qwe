@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import core, promo, portal, portal_auth, rw, templates as t
+from . import core, promo, portal, portal_auth, rw, templates as t, yoo
 from .config import admins, bot, demo, env, redis
 from .db import many, one, settings, tx
 
@@ -133,6 +133,7 @@ async def account(request: Request):
     )
     plans = []
     async with tx() as s:
+        shop = await yoo.shop_url(s, cfg)
         offer = await promo.selected(s, uid)
         rows = await many(
             s,
@@ -169,6 +170,7 @@ async def account(request: Request):
         trial=sub.get("trial", False),
         hours=trial,
         plans=plans,
+        shop=shop,
         promo=offer,
         demo=demo(),
         paused=paused,

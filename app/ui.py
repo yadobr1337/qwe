@@ -8,7 +8,7 @@ from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
-from . import core, payments, banners, promo
+from . import core, payments, banners, promo, yoo
 from . import keyboards as kb
 from . import templates as t
 from .admin import handle_admin
@@ -112,13 +112,18 @@ async def page(uid, action, msg):
     ):
         async with tx() as s:
             cfg = await settings(s)
-            if cfg.get("sales_locked") or not await one(
+            shop = await yoo.shop_url(s, cfg)
+            stars = not cfg.get("sales_locked") and await one(
                 s,
                 "select 1 from tariffs where enabled and not archived and stars>0 limit 1",
-            ):
-                return result[0], [
-                    (k, v) for k, v in result[1] if v not in ("buy", "slot")
-                ]
+            )
+        rows = []
+        for label, value in result[1]:
+            if value == "buy" and shop:
+                rows.append((t.SHOP_PAY, shop))
+            if stars or value not in ("buy", "slot"):
+                rows.append((label, value))
+        return result[0], rows
     if not result or not demo() or uid in admins:
         return result
     body, rows = result
