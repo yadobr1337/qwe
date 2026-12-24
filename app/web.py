@@ -26,13 +26,20 @@ def _page(title, content):
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>1VPN · {title}</title><style>
     body{{background:#0d1421;color:#ebf3ff;font:17px/1.5 system-ui;margin:0}}
-    main{{max-width:460px;margin:9vh auto;padding:24px}}
+    main{{max-width:460px;margin:4vh auto;padding:18px}}
     strong,a{{color:#a5f3d0}}h1{{line-height:1.15;font-size:32px}}
     input,button,.pay{{font:inherit;padding:14px;box-sizing:border-box;border-radius:12px;
     width:100%;margin:8px 0;border:0;display:block}}
     button,.pay{{background:#3259e8;color:white;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}}
     fieldset{{border:1px solid #33425d;border-radius:16px;margin:20px 0;padding:16px}}
     fieldset label{{display:block;padding:9px;cursor:pointer}}input[type=radio],input[type=checkbox]{{display:inline;width:auto;accent-color:#3259e8;margin-right:12px}}
+    .plan{{display:flex;align-items:center;padding:12px;border:1px solid #33425d;border-radius:16px;margin:10px 0;cursor:pointer;background:#131e30}}
+    .plan:has(:checked){{border-color:#6286ff;background:#172953}}
+    .plan span{{flex:1}}small{{display:block;color:#b4c5dc;font-size:14px}}
+    .plan strong{{white-space:nowrap}}.promo{{display:flex;gap:8px;align-items:center}}
+    .promo input{{min-width:0}}.secondary{{width:auto;background:#243654;font-size:15px}}
+    .promo input,input[type=email]{{background:#18263c;color:white;border:1px solid #425476}}
+    fieldset{{padding:8px 12px}}fieldset label{{padding:3px}}
     p{{color:#b4c5dc}} </style><main><strong>1VPN</strong><h1>{title}</h1>
     {content}<p><a href="/shop">Вернуться к началу</a></p></main></html>""",
         headers={
@@ -158,7 +165,8 @@ async def login(request: Request):
     return await catalog(int(uid), sid, True)
 
 
-async def catalog(uid, sid, fresh=False):
+async def catalog(uid, sid, fresh=False, selection=None, error=""):
+    selection = selection or {}
     async with tx() as s:
         cfg = await settings(s)
         offer = await promo.selected(s, uid)
@@ -176,16 +184,12 @@ async def catalog(uid, sid, fresh=False):
     store = await yoo.current()
     content = '<form method="post" action="/shop/pay">'
     if pending:
-        content += '<button name="resume" value="1">Продолжить оплату заказа</button>'
-    else:
-        if store.receipts:
-            content += '<label>Email для чека<input name="email" type="email" required maxlength="254"></label>'
-        content += "<fieldset><legend>Способ оплаты</legend>"
-        for i, k in enumerate(store.methods):
-            content += f'<label><input type="radio" name="method" value="{k}" required {"checked" if not i else ""}>{yoo.METHODS[k]}</label>'
         content += (
-            "</fieldset><p>Выберите тариф. Оплата пройдёт на странице ЮKassa.</p>"
+            '<button name="resume" value="1">Продолжить оплату через ЮKassa</button>'
         )
+    else:
+        plans = []
+        selected = selection.get("choice", "").split(":")[0]
         for t in tariffs:
             devices = t["individual"] or int(cfg["devices"]) or t["devices"]
             try:
@@ -198,18 +202,32 @@ async def catalog(uid, sid, fresh=False):
                 if t["period_days"]
                 else f"{t['period_months'] or t['id']} мес."
             )
-            content += f"""<button name="choice" value="{t["id"]}:{price}">{period} · {devices} устр. · {price / 100:.2f} ₽</button>"""
-        if 'name="choice"' not in content:
-            content = "<p>Пока нет доступных тарифов.</p>"
-    promo_form = ""
-    if not pending:
-        promo_form = '<form method="post" action="/shop/pay">'
+            plans.append((str(t["id"]), price, devices, period))
+        if not plans or not store.ready or not store.methods:
+            return _page("Тарифы", "<p>Пока нет доступных тарифов.</p>")
+        if selected not in {p[0] for p in plans}:
+            selected = plans[0][0]
+        for ident, price, devices, period in plans:
+            checked = "checked" if ident == selected else ""
+            content += f"""<label class="plan"><input type="radio" name="choice" value="{ident}:{price}" {checked} required>
+            <span>{period}<small>Устройств · {devices}</small></span><strong>{price / 100:.2f} ₽</strong></label>"""
+        content += "<fieldset><legend>Способ оплаты</legend>"
+        method = selection.get("method")
+        if method not in store.methods:
+            method = next(iter(store.methods))
+        for k in store.methods:
+            content += f'<label><input type="radio" name="method" value="{k}" {"checked" if k == method else ""} required>{yoo.METHODS[k]}</label>'
+        content += "</fieldset>"
+        if store.receipts:
+            content += f'<label>Email для чека<input name="email" type="email" required maxlength="254" value="{escape(selection.get("email", ""))}"></label>'
         if offer:
-            promo_form += f'<p>Промокод <strong>{escape(offer["code"])} · −{offer["pct"]}%</strong>. Скидка учтена в цене.</p><button name="remove" value="1">Убрать промокод</button>'
+            content += f'<div class="promo"><span>Промокод <strong>{escape(offer["code"])} · −{offer["pct"]}%</strong><small>Скидка учтена в цене</small></span><button class="secondary" name="remove" value="1" formnovalidate>Убрать</button></div>'
         else:
-            promo_form += '<label>Промокод<input name="promo" required maxlength="24"></label><button>Применить к подписке</button>'
-        promo_form += "</form>"
-    response = _page("Ваша подписка", promo_form + content + "</form>")
+            content += '<label for="promo">Промокод</label><div class="promo"><input id="promo" name="promo" placeholder="Если есть" maxlength="24"><button class="secondary" name="apply" value="1" formnovalidate>Применить</button></div>'
+        if error:
+            content += f'<p role="alert">{escape(error)}</p>'
+        content += '<button name="pay" value="1">Оплатить через ЮKassa</button><small>Перед оплатой вы сможете проверить сумму заказа.</small>'
+    response = _page("Тарифы", content + "</form>")
     if not fresh:
         return response
     response.set_cookie(
@@ -256,12 +274,22 @@ async def pay(request: Request):
     if not store.ready or store.test and env("YOOKASSA_CONFIG_KEY"):
         return _page("Оплата недоступна", "<p>Попробуйте позже.</p>")
     try:
-        if "promo" in form or form.get("remove") == "1":
+        if (
+            form.get("promo", "").strip()
+            or form.get("remove") == "1"
+            or "apply" in form
+        ):
             from .portal_auth import limit
 
             await limit(f"shop:promo:{uid}", 10)
-            await promo.apply(uid, form.get("promo", ""))
-            return await catalog(uid, sid)
+            try:
+                code = form.get("promo", "").strip()
+                if not code and "remove" not in form:
+                    raise Problem("Введите промокод.")
+                await promo.apply(uid, code)
+            except Problem as exc:
+                return await catalog(uid, sid, selection=form, error=str(exc))
+            return await catalog(uid, sid, selection=form)
         if form.get("resume") == "1":
             async with tx() as s:
                 cfg = await settings(s)

@@ -77,10 +77,17 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method, review):
             "<code>([0-9]{8})</code>", web.bot.send_message.await_args.args[1]
         )[1]
         data = {"challenge": challenge, "pin": pin}
-        assert "129.00" in (await browser.post("/shop/login", data=data)).text
-        assert (
-            "103.20" in (await browser.post("/shop/pay", data={"promo": "game"})).text
-        )
+        page = (await browser.post("/shop/login", data=data)).text
+        assert "<h1>Тарифы</h1>" in page and "129.00" in page
+        assert page.index('name="promo"') < page.index("Оплатить через ЮKassa")
+        picked = {"choice": "1:12900", "method": method, "apply": "1"}
+        bad = (
+            await browser.post("/shop/pay", data={**picked, "promo": "invalid"})
+        ).text
+        assert 'role="alert"' in bad and "Оплатить через ЮKassa" in bad
+        page = (await browser.post("/shop/pay", data={**picked, "promo": "game"})).text
+        assert 'value="1:10320" checked' in page and f'value="{method}" checked' in page
+        assert page.index("Скидка учтена") < page.index("Оплатить через ЮKassa")
         assert "недействителен" in (await browser.post("/shop/login", data=data)).text
         form = {"choice": "1:10320", "method": method}
         if review:
