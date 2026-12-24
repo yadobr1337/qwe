@@ -47,8 +47,8 @@ dlg.onclose=updateBack;
 function toast(text){
  const box=$('#toast');box.textContent=text;box.hidden=false;clearTimeout(timer);timer=setTimeout(()=>box.hidden=true,3200)
 }
-async function request(path,body){
- const res=await fetch('/mini/'+path,{method:body?'POST':'GET',credentials:'omit',cache:'no-store',
+async function request(path,body,keepalive=false){
+ const res=await fetch('/mini/'+path,{keepalive,method:body?'POST':'GET',credentials:'omit',cache:'no-store',
  headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(25000)});
  const obj=await res.json().catch(()=>({}));
  if(!res.ok){
@@ -84,7 +84,7 @@ async function refresh(){
 }
 function navigate(name){$('#toast').hidden=true;tab=name;render();window.scrollTo(0,0)}
 function render(){
- releaseWidget();
+ paymentUrl=null;
  nav.innerHTML=Object.entries(tabs).map(([k,v])=>'<button data-act="'+k+'" '+(tab===k?'aria-current="page"':'')+'>'+icon(k)+v+'</button>').join('');
  view.innerHTML=({home,plans,devices,account})[tab]();
  updateBack();
@@ -134,30 +134,23 @@ function plans(){
  else pay=button('purchase','Продолжить в Telegram','arrow');
  return '<h1>Тарифы</h1>'+(a.pending?'':list+promoBlock())+pay+trial;
 }
-var checkoutWidget,reviewNonce,widgetLoader,sbpUrl;
-function releaseWidget(){
- sbpUrl=null;
- if(checkoutWidget){checkoutWidget.destroy();checkoutWidget=null}
-}
-function loadWidget(){
- if(window.YooMoneyCheckoutWidget)return Promise.resolve();
- if(!widgetLoader)widgetLoader=new Promise((resolve,reject)=>{
-  const script=document.createElement('script');
-  script.src='https://yookassa.ru/checkout-widget/v1/checkout-widget.js';
-  script.onload=resolve;script.onerror=()=>{widgetLoader=null;reject(new Error('ЮKassa'))};
-  document.head.appendChild(script);
- });
- return widgetLoader;
+var reviewNonce,paymentUrl;
+function openPayment(path,params){
+ const ticket=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
+ // Start the authenticated request first. Open the browser during the same tap.
+ const result=request(path,{...params,ticket},true);
+ try{openLink(location.origin+'/mini/continue#'+ticket)}catch{/* direct retry below */}
+ return result.then(r=>paymentScreen(r));
 }
 async function reviewPay(method){
  const r=await request('review',{method,tariff:selected,email:$('#receipt')?.value.trim()||''});
  reviewNonce=r.nonce;
  const plan=data.plans.find(p=>p.id===selected);
  const change=plan.amount!==r.amount||plan.devices!==r.devices?'<p>Расчёт обновлён. Проверьте сумму и лимит устройств.</p>':'';
- modal('Проверьте заказ',change+(r.method==='sbp'?'<p>СБП · Выберите банк на странице ЮKassa в браузере.</p>':'<p>Банковская карта · ЮKassa</p>')+'<p>'+(r.renewal?'Продление':'Подключение')+' · '+esc(r.term)+'<br>'+places(r.devices)+' · '+esc(r.traffic)+(r.promo?'<br>Промокод · '+esc(r.promo):'')+'</p><h2>'+rub(r.amount)+'</h2><p>Разовый платёж. После подтверждения оплаты доступ обновится автоматически.</p><label><input id="agree" type="checkbox"> Принимаю условия заказа и подтверждаю сумму</label>'+button('payNow','Оплатить '+rub(r.amount),'arrow'));
+ modal('Проверьте заказ',change+(r.method==='sbp'?'<p>СБП · Выберите банк на странице ЮKassa в браузере.</p>':'<p>Банковская карта · ЮKassa в браузере</p>')+'<p>'+(r.renewal?'Продление':'Подключение')+' · '+esc(r.term)+'<br>'+places(r.devices)+' · '+esc(r.traffic)+(r.promo?'<br>Промокод · '+esc(r.promo):'')+'</p><h2>'+rub(r.amount)+'</h2><p>Разовый платёж. После подтверждения оплаты доступ обновится автоматически.</p><label><input id="agree" type="checkbox"> Принимаю условия заказа и подтверждаю сумму</label>'+button('payNow','Оплатить '+rub(r.amount),'arrow'));
 }
 async function paymentScreen(r,verify=false){
- dlg.close();releaseWidget();
+ dlg.close();paymentUrl=null;
  if(r.status!=='pending'){
   data.pending=null;
   await refresh();
@@ -166,30 +159,11 @@ async function paymentScreen(r,verify=false){
   return;
  }
  data.pending=r.id;
- view.innerHTML='<h1>Оплата · '+rub(r.amount)+'</h1><div id="yoo"></div><p class="tag" id="payNote">Загружаем ЮKassa…</p>'+button('verifyPay','Проверить оплату','','secondary');
+ paymentUrl=r.payment_url;
+ const fallback=paymentUrl?button('openPayment','Открыть в браузере','arrow')+button('copyPayment','Скопировать ссылку','copy','secondary'):'';
+ const note=paymentUrl?'Если оплата не открылась, нажмите «Открыть в браузере» или вставьте ссылку в Safari. После оплаты проверьте статус.':waitHint()||'Подтверждения пока нет. Проверьте статус через минуту.';
+ view.innerHTML='<h1>Оплата · '+rub(r.amount)+'</h1><section class="stack">'+(verify?'<p>Банк ещё не подтвердил платёж. Если деньги списаны, повторно платить не нужно.</p>':'')+fallback+'<p class="tag">'+esc(note)+'</p>'+button('verifyPay','Проверить оплату','','secondary')+'</section>';
  window.scrollTo(0,0);
- const box=$('#yoo'),note=$('#payNote');
- if(r.method==='sbp'){
-  sbpUrl=r.sbp_url;
-  if(!sbpUrl){note.textContent='Ссылка СБП недоступна. Проверьте статус платежа через минуту.';return}
-  box.removeAttribute('id');box.className='stack';
-  box.innerHTML=button('openSbp','Выбрать банк','arrow')+button('copySbp','Скопировать ссылку','copy','secondary');
-  note.textContent=(verify?'Банк ещё не подтвердил платёж. Если деньги списаны, повторно платить не нужно. ':'')+'Если банк не открывается, скопируйте ссылку и вставьте её в Safari или Chrome. После оплаты вернитесь сюда и проверьте статус.';
-  return;
- }
- if(verify||!r.confirmation_token){
-  note.textContent=waitHint()||'Подтверждения пока нет. Проверьте статус через минуту. Если время оплаты истекло, заказ отменится автоматически.';
-  if(r.confirmation_token)box.innerHTML=button('resumePay','Вернуться к оплате');
-  return;
- }
- try{
-  await loadWidget();
-  if(!box.isConnected)return;
-  checkoutWidget=new window.YooMoneyCheckoutWidget({confirmation_token:r.confirmation_token,error_callback:()=>{note.textContent='Не удалось открыть форму. Проверьте статус заказа.'}});
-  checkoutWidget.on('complete',()=>{if(box.isConnected)run('verifyPay')});
-  note.textContent=waitHint()||'Подтвердите оплату в банке, если потребуется.';
-  await checkoutWidget.render('yoo');
- }catch{note.textContent='Форма ЮKassa недоступна. Закройте и снова откройте «Тарифы».'}
 }
 function devices(){
  const a=data,n=a.devices.length,full=a.limit&&n>=a.limit;
@@ -231,17 +205,18 @@ async function handle(act){
  }
  if(a==='plan'){selected=Number(id);render();return}
  if(a==='reviewPay')return reviewPay(id);
- if(a==='openSbp'&&sbpUrl)return openLink(sbpUrl);
- if(a==='copySbp'&&sbpUrl){
-  try{await navigator.clipboard.writeText(sbpUrl);toast('Ссылка скопирована')}
-  catch{modal('Ссылка СБП','<p>Скопируйте ссылку и откройте её в Safari или Chrome.</p><input readonly aria-label="Ссылка СБП" value="'+esc(sbpUrl)+'">');$('dialog input').select()}
+ if(a==='openPayment'&&paymentUrl)return openLink(paymentUrl);
+ if(a==='copyPayment'&&paymentUrl){
+  try{await navigator.clipboard.writeText(paymentUrl);toast('Ссылка скопирована')}
+  catch{modal('Ссылка на оплату','<p>Скопируйте ссылку и откройте её в Safari или Chrome.</p><input readonly aria-label="Ссылка на оплату" value="'+esc(paymentUrl)+'">');$('dialog input').select()}
   return
  }
  if(a==='payNow'){
   if(!$('#agree')?.checked)return toast('Подтвердите условия заказа');
-  return paymentScreen(await request('pay',{nonce:reviewNonce,accept:true}));
+  return openPayment('pay',{nonce:reviewNonce,accept:true});
  }
- if((a==='resumePay'||a==='verifyPay')&&data.pending)return paymentScreen(await request('payment/'+data.pending,{}),a==='verifyPay');
+ if(a==='resumePay'&&data.pending&&!data.pending_until)return openPayment('payment/'+data.pending,{});
+ if((a==='resumePay'||a==='verifyPay')&&data.pending)return paymentScreen(await request('payment/'+data.pending,{}),true);
  if(a==='purchase'&&!data.demo)return start('mini_plan_'+selected);
  if(a==='slot'&&data.slot)return start('mini_slot');
  if(a==='connect')return connect();

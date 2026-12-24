@@ -23,3 +23,5 @@ Tariff id and orders.months are selectors, not duration. Use period_days and per
 Mini App с Bearer-сессией. POST /mini/review (tariff, email при чеке), /mini/pay (nonce и accept), /mini/payment/{oid} только для своего заказа. Суммы RUB в копейках. Условия привязаны к uid, срок действия 600 с. consents.channel=mini с версией order-v1:{oid} обозначает embedded. Подтверждение выдачи только сервером после проверки ЮKassa.
 
 Уточнение Mini App. /mini/review принимает method (bank_card по умолчанию или sbp). Для consents.channel=mini с orders.yoo_method=sbp применяется redirect на страницу провайдера с возвратом /mini/sbp-return. При yoo_method NULL остаётся embedded. Ссылка выдаётся только владельцу открытого заказа, возврат из банка сам по себе не подтверждает оплату.
+
+Новые Mini App заказы СБП и карт используют orders.yoo_method=sbp или bank_card, redirect, возврат /mini/payment-return. POST /mini/pay и /mini/payment/{oid} могут принять ticket (64 hex). POST /mini/continue обменивает одноразовый ticket на ссылку провайдера, TTL 90 с. Не создаёт заказы и не меняет статус оплаты.

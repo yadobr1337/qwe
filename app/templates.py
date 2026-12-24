@@ -865,4 +865,4 @@ def promo_admin(rows):
     )
 
 
-SHOP_PAY = "Оплатить через ЮKassa"
+SHOP_PAY = RENEW

@@ -23,7 +23,7 @@ from .db import many, one, settings, tx
 
 router = APIRouter(prefix="/mini")
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org https://yookassa.ru/checkout-widget/ https://static.yoomoney.ru/checkout-client/; frame-src https://yookassa.ru https://*.yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; connect-src 'self' https://yookassa.ru https://yoomoney.ru https://*.yoomoney.ru; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'",
     "X-Content-Type-Options": "nosniff",
 }
 EXPIRED = "Закройте приложение и откройте его снова из меню бота."
@@ -37,7 +37,7 @@ async def home():
 
 @router.get("/static/{name}")
 async def static(name: str):
-    if name not in ("mini.css", "mini.js", "Inter.ttf"):
+    if name not in ("mini.css", "mini.js", "Inter.ttf", "payment.js"):
         raise HTTPException(404)
     return FileResponse(portal.site / name, headers=HEADERS)
 
@@ -309,10 +309,11 @@ async def public_terms():
     )
 
 
+@router.get("/payment-return", response_class=HTMLResponse)
 @router.get("/sbp-return", response_class=HTMLResponse)
 async def sbp_return():
     return """<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>1VPN · СБП</title><body style="background:#101b32;color:white;font:18px/1.5 system-ui;padding:24px">
+    <title>1VPN · Оплата</title><body style="background:#101b32;color:white;font:18px/1.5 system-ui;padding:24px">
     <h1>Проверка оплаты</h1><p>Вернитесь в 1VPN и нажмите «Проверить оплату». Если банк уже списал деньги, повторно платить не нужно.</p>
     <a style="color:#a5f3d0" href="https://t.me/the1vpnRU_bot">Вернуться в Telegram</a></body></html>"""
 
@@ -323,7 +324,15 @@ class Selection(BaseModel):
     email: str = Field(default="", max_length=254)
 
 
-class Approval(BaseModel):
+class BrowserTicket(BaseModel):
+    ticket: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class RedirectOption(BaseModel):
+    ticket: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class Approval(RedirectOption):
     nonce: str = Field(pattern=r"^[a-zA-Z0-9_-]{43}$")
     accept: bool = False
 
@@ -361,7 +370,7 @@ async def review(request: Request, body: Selection):
             email,
             widget=True,
             review=True,
-            yoo_method="sbp" if body.method == "sbp" else None,
+            yoo_method=body.method,
         ),
     )
     await redis.set(f"mini:review:{uid}:{nonce}", json.dumps([terms, email]), ex=600)
@@ -400,17 +409,17 @@ async def pay(request: Request, body: Approval):
             expected_amount=terms["amount"],
         ),
     )
-    return await payment_state(uid, order["id"])
+    return await payment_state(uid, order["id"], body.ticket)
 
 
 @router.post("/payment/{oid}")
-async def payment(request: Request, oid: str):
+async def payment(request: Request, oid: str, body: RedirectOption | None = None):
     uid, _, _ = await owner(request)
     await portal_auth.limit(f"mini:status:{uid}", 20)
-    return await payment_state(uid, oid)
+    return await payment_state(uid, oid, body.ticket if body else None)
 
 
-async def payment_state(uid, oid):
+async def payment_state(uid, oid, ticket=None):
     url = None
     sql = """select o.status,o.amount,o.yoo_method,o.reserve_until>now() fresh from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id and c.channel='mini'
         where o.uid=:uid and o.id=:oid and o.currency='RUB'"""
@@ -427,24 +436,28 @@ async def payment_state(uid, oid):
             ) from None
         async with tx() as s:
             order = await one(s, sql, uid=uid, oid=oid)
-    if order["yoo_method"] == "sbp":
+    if order["yoo_method"] in ("sbp", "bank_card"):
         if url and order["status"] == "pending" and order["fresh"]:
             parsed = urlsplit(url)
             if (
                 parsed.scheme != "https"
                 or parsed.hostname not in ("yoomoney.ru", "yookassa.ru")
+                or parsed.port not in (443, None)
                 or parsed.username
                 or parsed.password
             ):
-                raise HTTPException(503, "Не удалось проверить ссылку СБП.")
+                raise HTTPException(503, "Не удалось проверить ссылку ЮKassa.")
         else:
             url = None
+        if ticket:
+            await redis.set("mini:browser:" + ticket, url or "-", nx=True, ex=90)
         return dict(
             id=oid,
             status=order["status"],
             amount=order["amount"],
-            sbp_url=url,
-            method="sbp",
+            payment_url=url,
+            sbp_url=url if order["yoo_method"] == "sbp" else None,
+            method=order["yoo_method"],
         )
     token = (
         await redis.get("widget:" + oid)
@@ -454,3 +467,23 @@ async def payment_state(uid, oid):
     return dict(
         id=oid, status=order["status"], amount=order["amount"], confirmation_token=token
     )
+
+
+@router.get("/continue", response_class=HTMLResponse)
+async def browser_page():
+    return HTMLResponse(
+        """<!doctype html><html lang="ru"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>1VPN · Оплата</title><body style="background:#101b32;color:white;font:18px/1.5 system-ui;padding:24px">
+    <h1>1VPN</h1><p role="status">Открываем оплату в ЮKassa…</p>
+    <script src="/mini/static/payment.js"></script></body></html>""",
+        headers={
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+        },
+    )
+
+
+@router.post("/continue")
+async def browser_redirect(body: BrowserTicket):
+    url = await redis.getdel("mini:browser:" + body.ticket)
+    return {"ready": bool(url), "url": url if url and url != "-" else None}

@@ -84,8 +84,8 @@ def _body(o, store=None):
         "metadata": {"order_id": o["id"]},
         "confirmation": {"type": "redirect", "return_url": origin + "/shop/return"},
     }
-    if o.get("widget") and o.get("yoo_method") == "sbp":
-        body["confirmation"]["return_url"] = origin + "/mini/sbp-return"
+    if o.get("widget") and o.get("yoo_method"):
+        body["confirmation"]["return_url"] = origin + "/mini/payment-return"
     if o.get("widget") and not o.get("yoo_method"):
         body["confirmation"] = {"type": "embedded"}
     elif o.get("yoo_method"):
