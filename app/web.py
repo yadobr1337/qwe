@@ -1,6 +1,7 @@
 """Standalone browser checkout. Browser identity is verified in the bot."""
 
 import re
+import json
 import secrets
 from html import escape
 from urllib.parse import parse_qsl
@@ -31,7 +32,7 @@ def _page(title, content):
     width:100%;margin:8px 0;border:0;display:block}}
     button,.pay{{background:#3259e8;color:white;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}}
     fieldset{{border:1px solid #33425d;border-radius:16px;margin:20px 0;padding:16px}}
-    fieldset label{{display:block;padding:9px;cursor:pointer}}input[type=radio]{{display:inline;width:auto;accent-color:#3259e8;margin-right:12px}}
+    fieldset label{{display:block;padding:9px;cursor:pointer}}input[type=radio],input[type=checkbox]{{display:inline;width:auto;accent-color:#3259e8;margin-right:12px}}
     p{{color:#b4c5dc}} </style><main><strong>1VPN</strong><h1>{title}</h1>
     {content}<p><a href="/shop">Вернуться к началу</a></p></main></html>""",
         headers={
@@ -66,11 +67,11 @@ async def home():
             "<p>Продажи пока закрыты. Оплата подписок временно недоступна.</p>",
         )
     cfg = {}
-    if env("YOOKASSA_CONFIG_KEY"):
+    if env("YOOKASSA_CONFIG_KEY") or env("REQUIRE_SALES_DOCUMENTS") == "1":
         async with tx() as s:
             cfg = await settings(s)
     if (
-        cfg.get("sales_locked")
+        (cfg.get("sales_locked") and not cfg.get("shop_review"))
         or cfg.get("paused") == "1"
         or cfg.get("maintenance") == "1"
     ):
@@ -86,15 +87,21 @@ async def home():
             ("offer_url", "Публичная оферта"),
             ("privacy_url", "Обработка данных"),
         )
-        if link(cfg.get(k, ""))
+        if not cfg.get("shop_review") and link(cfg.get(k, ""))
+    )
+    methods = " · ".join(yoo.METHODS[k] for k in store.methods)
+    intro = (
+        "Откройте /start в боте 1VPN."
+        if cfg.get("shop_review")
+        else "Сначала откройте /start в боте 1VPN и примите оферту."
     )
     return _page(
         "Вход в магазин",
         documents
-        + """<p>Сначала откройте /start в боте 1VPN и примите оферту.
+        + f"""<p>ЮKassa · {methods}</p><p>{intro}
     Введите ваш числовой Telegram ID из личного кабинета.</p>
     <form method="post" action="/shop/code"><label>Telegram ID
-    <input required name="uid" inputmode="numeric" pattern="[1-9][0-9]{0,15}"></label>
+    <input required name="uid" inputmode="numeric" pattern="[1-9][0-9]{{0,15}}"></label>
     <button>Получить код в Telegram</button></form>""",
     )
 
@@ -211,6 +218,28 @@ async def catalog(uid, sid, fresh=False):
     return response
 
 
+async def review_page(terms, sid, choice, email):
+    from .templates import data_size
+
+    token = secrets.token_urlsafe(32)
+    payload = dict(choice=choice, method=terms["method"], email=email or "")
+    await redis.set(f"shop:review:{sid}:{token}", json.dumps([terms, payload]), ex=600)
+    period = f"{terms['days']} дн." if terms["days"] else f"{terms['months']} мес."
+    traffic = data_size(terms["traffic"]) if terms["traffic"] else "без ограничений"
+    action = "Продление" if terms["renewal"] else "Подключение"
+    return _page(
+        "Проверьте заказ",
+        f"""<p>{action} 1VPN · Telegram ID {terms["uid"]}</p>
+    <p>Срок доступа · {period}<br>Устройства · {terms["devices"]}<br>Трафик · {traffic}</p>
+    <p>ЮKassa · {yoo.METHODS[terms["method"]]}<br><strong>К оплате {terms["amount"] / 100:.2f} ₽</strong></p>
+    <p>Разовый платёж без автосписаний. После подтверждения оплаты доступ появится в боте 1VPN.</p>
+    <form method="post" action="/shop/pay">
+    <input type="hidden" name="confirm" value="{token}">
+    <label><input type="checkbox" required name="accept" value="1">Принимаю условия этого заказа и подтверждаю сумму</label>
+    <button>Перейти к оплате</button></form>""",
+    )
+
+
 @router.post("/pay")
 async def pay(request: Request):
     form = await _form(request)
@@ -237,16 +266,19 @@ async def pay(request: Request):
             async with tx() as s:
                 cfg = await settings(s)
                 if (
-                    cfg.get("sales_locked")
+                    (cfg.get("sales_locked") and not cfg.get("shop_review"))
                     or cfg["maintenance"] == "1"
                     or cfg["paused"] == "1"
                 ):
                     raise Problem("Покупки временно приостановлены.")
-                if not cfg["offer_url"] or not await one(
-                    s,
-                    "select 1 from consents where uid=:uid and version=:v",
-                    uid=uid,
-                    v=cfg["offer_version"],
+                if not cfg.get("shop_review") and (
+                    not cfg["offer_url"]
+                    or not await one(
+                        s,
+                        "select 1 from consents where uid=:uid and version=:v",
+                        uid=uid,
+                        v=cfg["offer_version"],
+                    )
                 ):
                     raise Problem("Примите действующую оферту в /start.")
                 order = await one(
@@ -255,9 +287,31 @@ async def pay(request: Request):
                         and not u.blocked and currency='RUB' and status='pending'""",
                     uid=uid,
                 )
+                if (
+                    order
+                    and cfg.get("shop_review")
+                    and not await one(
+                        s,
+                        "select 1 from consents where uid=:u and version=:v",
+                        u=uid,
+                        v="order-v1:" + str(order["id"]),
+                    )
+                ):
+                    raise Problem("Заказ не подтверждён.")
             if not order:
                 raise Problem("Открытых заказов нет. Проверьте историю покупок.")
         else:
+            confirmed = None
+            if "confirm" in form:
+                token = form["confirm"]
+                raw = (
+                    await redis.get(f"shop:review:{sid}:{token}")
+                    if re.fullmatch(r"[a-zA-Z0-9_-]{43}", token)
+                    else None
+                )
+                if not raw or form.get("accept") != "1":
+                    raise Problem("Подтверждение не получено. Выберите тариф заново.")
+                confirmed, form = json.loads(raw)
             method = form.get("method")
             choice = form.get("choice", "")
             if method not in store.methods or not re.fullmatch(
@@ -272,9 +326,23 @@ async def pay(request: Request):
                     check_deliverability=False,
                     allow_smtputf8=False,
                 ).ascii_email
+            async with tx() as s:
+                review = bool(
+                    (await settings(s)).get("shop_review") and confirmed is None
+                )
             order = await checkout(
-                uid, months, "RUB", sid, email, expected_amount=price, yoo_method=method
+                uid,
+                months,
+                "RUB",
+                sid,
+                email,
+                expected_amount=price,
+                yoo_method=method,
+                review=review,
+                confirmed_terms=confirmed,
             )
+            if review:
+                return await review_page(order, sid, choice, email)
         await redis.set("shop:order:" + sid, str(order["id"]), ex=900)
         url = await check(order["id"])
     except EmailNotValidError:

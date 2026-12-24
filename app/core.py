@@ -201,6 +201,8 @@ async def checkout(
     devices=None,
     expected_amount=None,
     yoo_method=None,
+    review=False,
+    confirmed_terms=None,
 ):
     if yoo_method is not None and (currency != "RUB" or yoo_method not in yoo.METHODS):
         raise Problem("Выберите способ оплаты.")
@@ -220,16 +222,28 @@ async def checkout(
         cfg = await settings(s, uid)
         if user["blocked"]:
             raise Problem("Доступ ограничен.")
-        if paid and cfg.get("sales_locked"):
+        standalone = bool(
+            cfg.get("shop_review")
+            and currency == "RUB"
+            and months > 0
+            and yoo_method
+            and (review or confirmed_terms is not None)
+        )
+        if (review or confirmed_terms is not None) and not standalone:
+            raise Problem("Условия изменились. Войдите в магазин заново.")
+        if paid and cfg.get("sales_locked") and not standalone:
             raise Problem("Покупки пока недоступны.")
         if not manual:
             if cfg["maintenance"] == "1" or cfg["paused"] == "1":
                 raise Problem("Покупки временно приостановлены.")
-            if not cfg["offer_url"] or not await one(
-                s,
-                "select 1 from consents where uid=:u and version=:v",
-                u=uid,
-                v=cfg["offer_version"],
+            if not standalone and (
+                not cfg["offer_url"]
+                or not await one(
+                    s,
+                    "select 1 from consents where uid=:u and version=:v",
+                    u=uid,
+                    v=cfg["offer_version"],
+                )
             ):
                 raise Problem("Примите действующую оферту в /start.")
         if currency == "RUB" and env("YOOKASSA_CONFIG_KEY"):
@@ -244,6 +258,8 @@ async def checkout(
                 raise Problem("Настройки оплаты изменились. Откройте магазин заново.")
         existing = await one(s, "select * from orders where id=:i", i=oid)
         if existing:
+            if standalone:
+                raise Problem("Заказ уже оформлен. Войдите снова для проверки статуса.")
             if (
                 existing["months"] != months
                 or existing["yoo_method"] != yoo_method
@@ -341,6 +357,29 @@ async def checkout(
             offer = None
         if expected_amount is not None and expected_amount != amount:
             raise Problem("Цена изменилась. Обновите расчёт.")
+        if standalone:
+            terms = dict(
+                uid=uid,
+                tariff=months,
+                days=pd,
+                months=pm,
+                devices=limit,
+                traffic=traffic,
+                amount=amount,
+                method=yoo_method,
+                renewal=renewal,
+                promo=offer["code"] if offer else None,
+            )
+            if review:
+                return terms
+            if terms != confirmed_terms:
+                raise Problem("Условия изменились. Выберите тариф заново.")
+            await run(
+                s,
+                "insert into consents(uid,version,channel) values(:u,:v,'web')",
+                u=uid,
+                v="order-v1:" + oid,
+            )
         if not squad:
             await inventory(s)
             option = await choose(s, uid)

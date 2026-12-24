@@ -88,7 +88,8 @@ async def errors(request, call_next):
             and request.method == "POST"
         ):
             async with tx() as s:
-                if (await settings(s)).get("sales_locked"):
+                cfg = await settings(s)
+                if cfg.get("sales_locked") and not cfg.get("shop_review"):
                     return PlainTextResponse("Покупки пока недоступны.", 403)
         response = await call_next(request)
     except Exception as exc:

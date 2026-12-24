@@ -10,7 +10,8 @@ from app.db import tx, one, run
 
 
 @pytest.mark.parametrize("method", ["sbp", "bank_card"])
-async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
+@pytest.mark.parametrize("review", [True, False])
+async def test_login_checkout_webhook_retry(pg, monkeypatch, method, review):
     origin = "https://shop.example.org"
     secret = "z" * 40
     for name, value in dict(
@@ -28,7 +29,12 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
 
     monkeypatch.setattr(portal_auth, "redis", web.redis)
     await core.register(47, "buyer")
-    await core.accept(47, "1")
+    if review:
+        monkeypatch.setenv("REQUIRE_SALES_DOCUMENTS", "1")
+        monkeypatch.setenv("SHOP_ORDER_TERMS", "1")
+        monkeypatch.setenv("OFFER_URL", "")
+    else:
+        await core.accept(47, "1")
     async with tx() as s:
         await run(
             s, "insert into squads(id,name,capacity,enabled) values('s','One',1,true)"
@@ -76,14 +82,36 @@ async def test_login_checkout_webhook_retry(pg, monkeypatch, method):
             "103.20" in (await browser.post("/shop/pay", data={"promo": "game"})).text
         )
         assert "недействителен" in (await browser.post("/shop/login", data=data)).text
-        assert (
-            "https://example.org/pay"
-            in (
-                await browser.post(
-                    "/shop/pay", data={"choice": "1:10320", "method": method}
+        form = {"choice": "1:10320", "method": method}
+        if review:
+            assert "ЮKassa" in (await browser.get("/shop")).text
+            page = (await browser.post("/shop/pay", data=form)).text
+            assert "103.20" in page and "Проверьте заказ" in page, page
+            token = re.search('name="confirm" value="([^"]+)"', page)[1]
+            form = {"confirm": token}
+            assert "не получено" in (await browser.post("/shop/pay", data=form)).text
+            form["accept"] = "1"
+            async with tx() as s:
+                assert not await one(s, "select 1 from orders")
+                await run(s, "update tariffs set traffic=1024 where id=1")
+            assert (
+                "Условия изменились"
+                in (await browser.post("/shop/pay", data=form)).text
+            )
+            async with tx() as s:
+                await run(s, "update tariffs set traffic=0 where id=1")
+        response = await browser.post("/shop/pay", data=form)
+        assert "https://example.org/pay" in response.text, response.text
+        if review:
+            async with tx() as s:
+                assert await one(
+                    s,
+                    "select 1 from orders o join consents c on c.uid=o.uid and c.version='order-v1:'||o.id::text and c.channel='web'",
                 )
-            ).text
-        )
+            assert (
+                "https://example.org/pay"
+                in (await browser.post("/shop/pay", data={"resume": "1"})).text
+            )
         assert "Проверяем оплату" in (await browser.get("/shop/return")).text
         p.update(paid=True, status="succeeded")
         for _ in range(2):

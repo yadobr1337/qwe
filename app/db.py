@@ -59,6 +59,7 @@ async def settings(s, uid=None):
             )
         )
         defaults["sales_locked"] = not ready
+        defaults["shop_review"] = not ready and env("SHOP_ORDER_TERMS") == "1"
         if not ready and uid is not None:
             defaults.update(
                 offer_version="free-1",

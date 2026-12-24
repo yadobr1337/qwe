@@ -95,7 +95,8 @@ async def overview(s, period):
         },
         "squads": await squads(s),
         "demo": demo(),
-        "sales_locked": bool((await settings(s)).get("sales_locked")),
+        "sales_locked": bool((await settings(s)).get("sales_locked"))
+        and env("SHOP_ORDER_TERMS") != "1",
         "yoo": (await yoo.current(s)).ready,
         "rw": bool(env("REMNAWAVE_TOKEN")),
         "bars": await many(
@@ -213,7 +214,8 @@ async def read(s, page, actor, q, status, offset, sort):
             "cfg": {k: cfg.get(k, "1" if k == "reminders" else "") for k in KEYS},
             "yoo": dict(
                 await yoo.summary(s),
-                locked=bool(cfg.get("sales_locked")),
+                locked=bool(cfg.get("sales_locked") and not cfg.get("shop_review")),
+                review=bool(cfg.get("shop_review")),
                 paused=cfg["paused"] == "1" or cfg["maintenance"] == "1",
             )
             if (await role(s, actor)) == "owner"
